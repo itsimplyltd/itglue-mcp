@@ -71,6 +71,8 @@ export {
   createMcpServer,
   createClient,
   cleanCredential,
+  clampPageSize,
+  MAX_PAGE_SIZE,
   getCredentialsFromEnv,
   sanitizeCredentials,
   ITGlueClient,
@@ -150,7 +152,7 @@ export async function startHttpTransport(): Promise<Server> {
     const pathname = queryAt === -1 ? rawTarget : rawTarget.slice(0, queryAt);
 
     // Health endpoint - no auth required (container probe path)
-    if (pathname === "/health") {
+    if (pathname === "/health" || pathname === "/healthz") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
@@ -166,7 +168,7 @@ export async function startHttpTransport(): Promise<Server> {
     // Only the exact MCP path is served; everything else is 404 before auth.
     if (rawTarget !== "/mcp") {
       res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "Not found", endpoints: ["/mcp", "/health"] }));
+      res.end(JSON.stringify({ error: "Not found", endpoints: ["/mcp", "/health", "/healthz"] }));
       return;
     }
 
@@ -270,7 +272,8 @@ export async function startHttpTransport(): Promise<Server> {
     );
   });
 
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once("error", reject);
     httpServer.listen(port, host, () => {
       const addr = httpServer.address();
       const bound = typeof addr === "object" && addr ? addr.port : port;
