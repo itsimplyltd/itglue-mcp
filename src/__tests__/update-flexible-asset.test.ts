@@ -119,6 +119,7 @@ async function call(args: Record<string, unknown>) {
 }
 
 const originalEnv = process.env;
+const PT = "ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS";
 
 describe("update_flexible_asset", () => {
   beforeEach(() => {
@@ -164,7 +165,7 @@ describe("update_flexible_asset", () => {
       route([assetDoc(BASE_TRAITS)]);
       const r = await call({ id: ASSET, traits: { [key]: "x" }, confirm: true });
       expect(r.error).toBe(true);
-      expect(r.text).toContain("does not write");
+      expect(r.text).toMatch(/does not write|can never be supplied/);
       expect(patches()).toHaveLength(0);
     }
   );
@@ -258,6 +259,67 @@ describe("update_flexible_asset", () => {
     await call({ id: ASSET, traits: { tier: "Silver" }, confirm: true });
     const sent = JSON.parse((patches()[0][1] as RequestInit).body as string);
     expect(sent.data.attributes.traits.notes).toBe(html);
+  });
+
+  describe("password passthrough", () => {
+    const withPw = { ...BASE_TRAITS, "admin-login": 98765 };
+
+    it("resends the password id unchanged for a passthrough type, never reporting more", async () => {
+      process.env[PT] = TYPE_ID;
+      route([assetDoc(withPw), assetDoc(withPw), assetDoc({ ...withPw, notes: "n" }, { updatedAt: T2 })]);
+      const pre = await call({ id: ASSET, traits: { notes: "n" } });
+      expect(JSON.parse(pre.text).passwordTraits).toEqual(["admin-login: passed through unchanged (id only)"]);
+      expect(pre.text).not.toContain("98765");
+      route([assetDoc(withPw), assetDoc(withPw), assetDoc({ ...withPw, notes: "n" }, { updatedAt: T2 })]);
+      const r = await call({ id: ASSET, traits: { notes: "n" }, confirm: true });
+      expect(r.error).toBe(false);
+      const sent = JSON.parse((patches()[0][1] as RequestInit).body as string);
+      expect(sent.data.attributes.traits["admin-login"]).toBe(98765);
+      expect(r.text).not.toContain("98765");
+    });
+
+    it("refuses a non-listed type", async () => {
+      process.env[PT] = "123";
+      route([assetDoc(withPw)]);
+      const r = await call({ id: ASSET, traits: { notes: "n" }, confirm: true });
+      expect(r.error).toBe(true);
+      expect(patches()).toHaveLength(0);
+    });
+
+    it("refuses a password key in the input even for a passthrough type", async () => {
+      process.env[PT] = TYPE_ID;
+      route([assetDoc(withPw)]);
+      const r = await call({ id: ASSET, traits: { "admin-login": 1 }, confirm: true });
+      expect(r.error).toBe(true);
+      expect(r.text).toContain("Password");
+      expect(patches()).toHaveLength(0);
+    });
+
+    it.each(["changed", "missing"])("flags a %s password id after the write", async (kind) => {
+      process.env[PT] = TYPE_ID;
+      const after: Record<string, unknown> = { ...withPw, notes: "n" };
+      if (kind === "missing") delete after["admin-login"];
+      else after["admin-login"] = 11111;
+      route([assetDoc(withPw), assetDoc(withPw), assetDoc(after, { updatedAt: T2 })]);
+      const r = await call({ id: ASSET, traits: { notes: "n" }, confirm: true });
+      expect(r.error).toBe(true);
+      expect(r.text).toContain("WRITE APPLIED BUT VERIFICATION FAILED");
+      expect(r.text).toContain("admin-login");
+    });
+
+    it("surfaces a rejected PATCH clearly", async () => {
+      process.env[PT] = TYPE_ID;
+      const queue = [assetDoc(withPw), assetDoc(withPw)];
+      mockFetch.mockImplementation((url: string, opts: RequestInit = {}) => {
+        if (url.includes("/flexible_asset_types/")) return resp(fieldsDoc());
+        if (opts.method === "PATCH") return resp("forbidden", 403);
+        return resp(queue.length > 1 ? queue.shift() : queue[0]);
+      });
+      const r = await call({ id: ASSET, traits: { notes: "n" }, confirm: true });
+      expect(r.error).toBe(true);
+      expect(r.text).toContain("rejected the PATCH");
+      expect(r.text).toContain("nothing was written");
+    });
   });
 
   it("refuses a record whose password trait is a bare id number", async () => {

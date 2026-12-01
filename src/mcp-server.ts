@@ -1888,7 +1888,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       {
         name: "update_flexible_asset",
         description:
-          "Set trait values on an existing flexible asset. PREVIEW BY DEFAULT: returns before/after per changed trait and writes nothing until called again with confirm=true. IT Glue replaces ALL traits on PATCH, so this tool reads the full record and resends every trait, then re-reads to verify the write (including related-item and password counts). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS. Writable field kinds: Text, Textbox, Number, Date, Select, Checkbox. Tag, Password and Upload fields are never changed; records holding Password or Upload values are refused.",
+          "Set trait values on an existing flexible asset. PREVIEW BY DEFAULT: returns before/after per changed trait and writes nothing until called again with confirm=true. IT Glue replaces ALL traits on PATCH, so this tool reads the full record and resends every trait, then re-reads to verify the write (including related-item and password counts). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS. Writable field kinds: Text, Textbox, Number, Date, Select, Checkbox. Tag, Password and Upload fields are never changed. Records holding Upload values are refused; records holding Password values are refused unless the type is listed in ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS, in which case the existing password id is resent unchanged.",
         inputSchema: {
           type: "object",
           properties: {
@@ -3100,7 +3100,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         return updateFlexibleAsset(
           client,
           args as Record<string, unknown> | undefined,
-          process.env.ITGLUE_FA_WRITABLE_TYPE_IDS
+          process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
+          process.env.ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS
         );
 
       case "search_user_metrics": {

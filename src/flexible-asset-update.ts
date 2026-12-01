@@ -155,7 +155,8 @@ async function readFields(client: RawClient, typeId: string): Promise<FieldDef[]
 export async function updateFlexibleAsset(
   client: RawClient,
   args: Record<string, unknown> | undefined,
-  writableTypeIdsEnv: string | undefined
+  writableTypeIdsEnv: string | undefined,
+  passwordPassthroughTypeIdsEnv?: string
 ): Promise<ToolResult> {
   const idStr = String(args?.["id"] ?? "");
   if (!/^[1-9]\d*$/.test(idStr)) return fail("id must be a positive integer");
@@ -179,6 +180,9 @@ export async function updateFlexibleAsset(
     );
   }
 
+  const passthroughTypes = (passwordPassthroughTypeIdsEnv ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const passwordPassthrough = passthroughTypes.includes(before.typeId);
+
   // 3. Field definitions.
   const fields = await readFields(client, before.typeId);
   const byKey = new Map(fields.map((f) => [f.nameKey, f]));
@@ -187,6 +191,7 @@ export async function updateFlexibleAsset(
   for (const [key, value] of Object.entries(requested)) {
     const f = byKey.get(key);
     if (!f) return fail(`"${key}" is not a field of this asset type. Use the kebab-case name-key. Nothing was written.`);
+    if (f.kind === "Password") return fail(`field "${key}" is a Password field; password traits can never be supplied. Nothing was written.`);
     if (!(FA_ALLOWED_KINDS as readonly string[]).includes(f.kind)) {
       return fail(
         `field "${key}" has kind ${f.kind}, which this tool does not write (allowed: ${FA_ALLOWED_KINDS.join(", ")}). Nothing was written.`
@@ -204,14 +209,22 @@ export async function updateFlexibleAsset(
     );
   }
   const full: Record<string, unknown> = {};
+  const passwordKeys: string[] = [];
   for (const f of fields) {
     if (f.kind === "Header") continue;
     const cur = before.traits[f.nameKey];
     const present = cur !== null && cur !== undefined;
     if (f.kind === "Password") {
-      if (present) {
-        return fail(`field "${f.nameKey}" is a Password field with a value; this version cannot round-trip passwords safely. Nothing was written.`);
+      if (!present) continue;
+      if (!passwordPassthrough) {
+        return fail(`field "${f.nameKey}" is a Password field with a value; passwords are only passed through for types listed in ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS. Nothing was written.`);
       }
+      const pid = idOf(cur);
+      if (pid === null || Array.isArray(cur) || isPlainObject(cur)) {
+        return fail(`Password field "${f.nameKey}" is not a bare id; cannot pass it through. Nothing was written.`);
+      }
+      full[f.nameKey] = pid;
+      passwordKeys.push(f.nameKey);
       continue;
     }
     if (f.kind === "Upload") {
@@ -247,7 +260,8 @@ export async function updateFlexibleAsset(
     before: k in before.traits ? before.traits[k] : null,
     after: requested[k],
   }));
-  const untouched = Object.keys(full).filter((k) => !(k in requested));
+  const untouched = Object.keys(full).filter((k) => !(k in requested) && !passwordKeys.includes(k));
+  const passwordNotes = passwordKeys.map((k) => `${k}: passed through unchanged (id only)`);
 
   // 6. Preview (default): nothing written.
   if (!confirm) {
@@ -259,6 +273,7 @@ export async function updateFlexibleAsset(
       updatedAt: before.updatedAt,
       changes,
       untouchedKeysResent: untouched,
+      passwordTraits: passwordNotes,
       relatedItems: before.relatedItems,
       passwords: before.passwords,
       note: "Nothing was written. IT Glue replaces all traits on PATCH, so the untouched keys are resent. Call again with confirm=true (and expected_updated_at set to updatedAt above) to write.",
@@ -278,14 +293,29 @@ export async function updateFlexibleAsset(
     );
   }
 
-  await client.patch(`/flexible_assets/${idStr}`, {
-    data: { type: "flexible-assets", attributes: { traits: sent } },
-  });
+  try {
+    await client.patch(`/flexible_assets/${idStr}`, {
+      data: { type: "flexible-assets", attributes: { traits: sent } },
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const rejected = /\(4\d\d\)/.test(msg);
+    return fail(
+      `IT Glue rejected the PATCH: ${msg}. ${rejected ? "IT Glue rejects the whole request on a 4xx, so nothing was written." : "The outcome is unknown; re-read the record before retrying."}`
+    );
+  }
 
   // 8. Verify with a fresh raw read.
   const after = snapshot(await client.getRaw(`/flexible_assets/${idStr}`, { include: INCLUDE }));
   const diffs: string[] = [];
   for (const f of fields) {
+    if (f.kind === "Password" && passwordKeys.includes(f.nameKey)) {
+      const now = after.traits[f.nameKey];
+      if (now === undefined || now === null || String(idOf(now)) !== String(sent[f.nameKey])) {
+        diffs.push(`${f.nameKey}: password id changed or missing after write`);
+      }
+      continue;
+    }
     if (f.kind === "Header" || f.kind === "Password" || f.kind === "Upload") continue;
     const k = f.nameKey;
     const raw = after.traits[k];
@@ -340,6 +370,7 @@ export async function updateFlexibleAsset(
     updatedAt: after.updatedAt,
     changes,
     untouchedKeysResent: untouched,
+    passwordTraits: passwordNotes,
     verification,
   });
 }
