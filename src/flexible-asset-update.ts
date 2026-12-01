@@ -23,15 +23,18 @@ export interface RawDoc {
 export interface RawClient {
   getRaw(path: string, params?: Record<string, unknown>): Promise<RawDoc>;
   patch<T>(path: string, body?: Record<string, unknown>): Promise<T>;
+  post<T>(path: string, body: Record<string, unknown>): Promise<T>;
 }
 
-interface FieldDef {
+export interface FieldDef {
   nameKey: string;
   kind: string;
   required: boolean;
+  /** True when IT Glue uses this field as the asset's title ("use-for-title"). */
+  useForTitle: boolean;
 }
 
-interface Snapshot {
+export interface Snapshot {
   updatedAt: string | null;
   typeId: string;
   traits: Record<string, unknown>;
@@ -39,19 +42,19 @@ interface Snapshot {
   passwords: number;
 }
 
-type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
+export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 
 const INCLUDE = "related_items,passwords";
 
-function fail(message: string): ToolResult {
+export function fail(message: string): ToolResult {
   return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
 }
 
-function ok(body: unknown): ToolResult {
+export function ok(body: unknown): ToolResult {
   return { content: [{ type: "text", text: JSON.stringify(body, null, 2) }] };
 }
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
+export function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
@@ -63,7 +66,7 @@ function countOf(doc: RawDoc, rel: string, includedType: string): number {
   return Math.max(fromIncluded, fromRel);
 }
 
-function snapshot(doc: RawDoc): Snapshot {
+export function snapshot(doc: RawDoc): Snapshot {
   const res = Array.isArray(doc.data) ? doc.data[0] : doc.data;
   const attrs = res?.attributes ?? {};
   const traits = isPlainObject(attrs["traits"]) ? (attrs["traits"] as Record<string, unknown>) : {};
@@ -77,7 +80,7 @@ function snapshot(doc: RawDoc): Snapshot {
   };
 }
 
-function idOf(x: unknown): string | number | null {
+export function idOf(x: unknown): string | number | null {
   if (typeof x === "number" && Number.isInteger(x)) return x;
   if (typeof x === "string" && /^\d+$/.test(x)) return x;
   if (isPlainObject(x)) {
@@ -105,7 +108,7 @@ function tagReadToWrite(v: unknown): unknown {
 }
 
 /** Canonical form for equality checks. */
-function norm(kind: string, v: unknown): unknown {
+export function norm(kind: string, v: unknown): unknown {
   if (kind === "Checkbox") return v === true || v === "true";
   if (v === null || v === undefined || v === "") return null;
   if (kind === "Number") {
@@ -119,7 +122,7 @@ function norm(kind: string, v: unknown): unknown {
   return String(v);
 }
 
-function validateValue(f: FieldDef, v: unknown): string | null {
+export function validateValue(f: FieldDef, v: unknown): string | null {
   if (v === null) {
     if (f.kind === "Checkbox") return `"${f.nameKey}" (Checkbox) must be true or false`;
     if (f.required) return `"${f.nameKey}" is required and cannot be cleared`;
@@ -139,7 +142,7 @@ function validateValue(f: FieldDef, v: unknown): string | null {
   }
 }
 
-async function readFields(client: RawClient, typeId: string): Promise<FieldDef[]> {
+export async function readFields(client: RawClient, typeId: string): Promise<FieldDef[]> {
   const doc = await client.getRaw(
     `/flexible_asset_types/${typeId}/relationships/flexible_asset_fields`,
     { page: { size: 1000, number: 1 } }
@@ -149,6 +152,7 @@ async function readFields(client: RawClient, typeId: string): Promise<FieldDef[]
     nameKey: String(r.attributes?.["name-key"] ?? ""),
     kind: String(r.attributes?.["kind"] ?? ""),
     required: r.attributes?.["required"] === true,
+    useForTitle: r.attributes?.["use-for-title"] === true,
   }));
 }
 

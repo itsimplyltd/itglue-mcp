@@ -2,6 +2,7 @@
 
 ### Added
 
+- `create_flexible_asset`: preview-by-default creation of a flexible asset. Gated by `ITGLUE_FA_WRITABLE_TYPE_IDS`, requires every required field (a type with a required Tag, Password or Upload field cannot be created), sends unsupplied checkboxes as `false`, flags and refuses duplicate titles in the same organisation unless `allow_duplicate=true`, needs the preview's `preview_token` to confirm, and re-reads the new record to verify every supplied trait.
 - `update_flexible_asset`: preview-by-default update of flexible asset traits. Resends the full trait set (IT Glue PATCH replaces all traits), is gated by `ITGLUE_FA_WRITABLE_TYPE_IDS`, and re-reads to verify the write.
 
 ### Security

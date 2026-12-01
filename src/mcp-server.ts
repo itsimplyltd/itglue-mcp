@@ -22,6 +22,7 @@ import { registerResourceHandlers } from "./resources.js";
 import { buildDocumentCard, DOCUMENT_CARD_META } from "./card.builder.js";
 import { applyUntrustedContentMarkers } from "./utils/untrusted-content.js";
 import { updateFlexibleAsset, type RawDoc } from "./flexible-asset-update.js";
+import { createFlexibleAsset } from "./flexible-asset-create.js";
 
 
 // IT Glue region configuration
@@ -1904,6 +1905,26 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
         },
       },
       {
+        name: "create_flexible_asset",
+        description:
+          "Create a new flexible asset. PREVIEW BY DEFAULT: validates everything, returns the exact traits that would be sent, any duplicate-title warning and a preview_token, and writes nothing. To create, call again with the same arguments plus confirm=true AND preview_token (required; refused if missing or if any argument changed). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS. Every required field must be supplied; a type with a required Tag, Password or Upload field cannot be created by this tool. Settable field kinds: Text, Textbox, Number, Date, Select, Checkbox (Checkboxes not supplied are sent as false). Tag, Password and Upload keys are refused. If an existing record of the same type in the same organisation has the same title (the type's use-for-title field; trimmed, case-insensitive), confirm is refused unless allow_duplicate=true. After creating, the new record is re-read and every supplied trait is verified.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            organization_id: { type: ["string", "number"], description: "Organization ID the asset is created in (positive integer)" },
+            flexible_asset_type_id: { type: ["string", "number"], description: "Flexible asset type ID (positive integer)" },
+            traits: {
+              type: "object",
+              description: "Trait name-key (kebab-case, as defined on the asset type) to value. Checkbox: boolean; Number: number; Date: YYYY-MM-DD; others: string.",
+            },
+            confirm: { type: "boolean", description: "Set true to actually create; requires preview_token. Default false returns a preview only." },
+            preview_token: { type: "string", description: "Required with confirm=true: the preview_token returned by a preview with identical arguments." },
+            allow_duplicate: { type: "boolean", description: "Set true to allow creating a record whose title matches an existing one in the organisation. Default false." },
+          },
+          required: ["organization_id", "flexible_asset_type_id", "traits"],
+        },
+      },
+      {
         name: "search_flexible_assets",
         description: "Search for flexible assets in IT Glue (requires flexible_asset_type_id filter)",
         inputSchema: {
@@ -3102,6 +3123,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           args as Record<string, unknown> | undefined,
           process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
           process.env.ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS
+        );
+
+      case "create_flexible_asset":
+        return createFlexibleAsset(
+          client,
+          args as Record<string, unknown> | undefined,
+          process.env.ITGLUE_FA_WRITABLE_TYPE_IDS
         );
 
       case "search_user_metrics": {
