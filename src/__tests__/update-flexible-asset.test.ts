@@ -16,7 +16,7 @@ const ASSET = "700";
 const T1 = "2026-01-01T00:00:00.000Z";
 const T2 = "2026-01-02T00:00:00.000Z";
 
-type Field = { key: string; kind: string; required?: boolean };
+type Field = { key: string; kind: string; required?: boolean; options?: string };
 const FIELDS: Field[] = [
   { key: "vendor-name", kind: "Text" },
   { key: "notes", kind: "Textbox" },
@@ -43,7 +43,12 @@ function fieldsDoc(fields = FIELDS) {
     data: fields.map((f, i) => ({
       id: String(i + 1),
       type: "flexible-asset-fields",
-      attributes: { "name-key": f.key, kind: f.kind, required: f.required ?? false },
+      attributes: {
+        "name-key": f.key,
+        kind: f.kind,
+        required: f.required ?? false,
+        ...(f.options !== undefined ? { options: f.options } : {}),
+      },
     })),
   };
 }
@@ -387,5 +392,48 @@ describe("update_flexible_asset", () => {
     const r = await call({ id: ASSET, traits: { notes: "n" }, confirm: true });
     expect(r.error).toBe(true);
     expect(r.text).toContain("related items count 2 -> 1");
+  });
+});
+
+describe("update_flexible_asset: Select options", () => {
+  const SEL = fieldsDoc([
+    { key: "vendor-name", kind: "Text" },
+    { key: "notes", kind: "Textbox" },
+    { key: "tier", kind: "Select", options: "  Gold \n\nSilver\n Bronze  " },
+  ]);
+  beforeEach(() => {
+    mockFetch.mockReset();
+    process.env = { ...originalEnv, ITGLUE_FA_WRITABLE_TYPE_IDS: TYPE_ID };
+  });
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it("refuses a bad supplied Select value on preview and confirm", async () => {
+    route([assetDoc({ "vendor-name": "Acme", tier: "Gold" })], SEL);
+    for (const extra of [{}, { confirm: true }]) {
+      const r = await call({ id: ASSET, traits: { tier: "Platinum" }, ...extra });
+      expect(r.error).toBe(true);
+      expect(r.text).toContain('"tier"');
+      expect(r.text).toContain('"Gold", "Silver", "Bronze"');
+      expect(r.text).toContain("Nothing was written.");
+    }
+    expect(patches()).toHaveLength(0);
+  });
+
+  it("accepts a valid Select value", async () => {
+    route([assetDoc({ "vendor-name": "Acme", tier: "Gold" })], SEL);
+    const r = await call({ id: ASSET, traits: { tier: "Silver" } });
+    expect(r.error).toBe(false);
+  });
+
+  it("is not blocked by an existing invalid stored value when changing another field", async () => {
+    const stored = { "vendor-name": "Acme", tier: "Legacy-Tier" };
+    route([assetDoc(stored), assetDoc(stored), assetDoc({ ...stored, notes: "x" }, { updatedAt: T2 })], SEL);
+    const r = await call({ id: ASSET, traits: { notes: "x" }, confirm: true });
+    expect(r.error).toBe(false);
+    expect(patches()).toHaveLength(1);
+    const sent = JSON.parse((patches()[0][1] as RequestInit).body as string);
+    expect(sent.data.attributes.traits.tier).toBe("Legacy-Tier");
   });
 });

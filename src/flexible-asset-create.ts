@@ -8,6 +8,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   FA_ALLOWED_KINDS,
+  checkSelectOption,
   fail,
   idOf,
   isPlainObject,
@@ -190,7 +191,7 @@ export async function createFlexibleAsset(
       );
     }
     if (value === null || value === undefined) return fail(`"${key}" is null; omit a field you do not want to set. Nothing was written.`);
-    const problem = validateValue(f, value);
+    const problem = validateValue(f, value) ?? checkSelectOption(f, value);
     if (problem) return fail(`${problem}. Nothing was written.`);
   }
 

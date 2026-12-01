@@ -15,7 +15,7 @@ const TYPE_ID = "900";
 const ORG = "55";
 const NEW_ID = "801";
 
-type Field = { key: string; kind: string; required?: boolean; title?: boolean };
+type Field = { key: string; kind: string; required?: boolean; title?: boolean; options?: string };
 const FIELDS: Field[] = [
   { key: "vendor-name", kind: "Text", required: true, title: true },
   { key: "notes", kind: "Textbox" },
@@ -48,6 +48,7 @@ function fieldsDoc(fields = FIELDS) {
         kind: f.kind,
         required: f.required ?? false,
         "use-for-title": f.title ?? false,
+        ...(f.options !== undefined ? { options: f.options } : {}),
       },
     })),
   };
@@ -414,5 +415,56 @@ describe("create_flexible_asset token and organisation gate", () => {
     await refused(base(GOOD), "ITGLUE_FA_CREATE_ORG_IDS");
     delete process.env.ITGLUE_FA_CREATE_ORG_IDS;
     await refused(base(GOOD), "ITGLUE_FA_CREATE_ORG_IDS");
+  });
+});
+
+describe("create_flexible_asset: Select options", () => {
+  const SEL = fieldsDoc([
+    { key: "vendor-name", kind: "Text", required: true, title: true },
+    // whitespace, CRLF and blank lines around the options
+    { key: "tier", kind: "Select", options: "  Gold \r\n\nSilver\n   \n Bronze  \n" },
+    { key: "free-select", kind: "Select", options: "  \n\n" },
+  ]);
+  beforeEach(() => {
+    mockFetch.mockReset();
+    process.env = { ...originalEnv, ITGLUE_FA_WRITABLE_TYPE_IDS: TYPE_ID, ITGLUE_FA_CREATE_ORG_IDS: ORG };
+  });
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it("refuses a bad Select value on preview, naming the field and options", async () => {
+    route({ fields: SEL });
+    const r = await call(base({ "vendor-name": "Acme", tier: "Platinum" }));
+    expect(r.error).toBe(true);
+    expect(r.text).toContain('"tier"');
+    expect(r.text).toContain('"Gold", "Silver", "Bronze"');
+    expect(r.text).toContain("Nothing was written.");
+  });
+
+  it("refuses a bad Select value on confirm too", async () => {
+    // Preview while the type has no options (so a token can be issued for the bad value),
+    // then confirm against a definition that does have them.
+    route({ fields: fieldsDoc([{ key: "vendor-name", kind: "Text", required: true, title: true }, { key: "tier", kind: "Select" }]) });
+    const token = await previewToken({ "vendor-name": "Acme", tier: "gold" });
+    route({ fields: SEL });
+    const r = await call(base({ "vendor-name": "Acme", tier: "gold" }, { confirm: true, preview_token: token }));
+    expect(r.error).toBe(true);
+    expect(r.text).toContain("Nothing was written.");
+    expect(posts()).toHaveLength(0);
+  });
+
+  it("matches exactly (case-sensitive) and passes a valid value", async () => {
+    route({ fields: SEL, readBack: { "vendor-name": "Acme", tier: "Silver" } });
+    const token = await previewToken({ "vendor-name": "Acme", tier: "Silver" });
+    const r = await call(base({ "vendor-name": "Acme", tier: "Silver" }, { confirm: true, preview_token: token }));
+    expect(r.error).toBe(false);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("does not block when a Select field has no parseable options", async () => {
+    route({ fields: SEL });
+    const r = await call(base({ "vendor-name": "Acme", "free-select": "anything" }));
+    expect(r.error).toBe(false);
   });
 });
