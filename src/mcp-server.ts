@@ -21,6 +21,7 @@ import { registerPromptHandlers } from "./prompts.js";
 import { registerResourceHandlers } from "./resources.js";
 import { buildDocumentCard, DOCUMENT_CARD_META } from "./card.builder.js";
 import { applyUntrustedContentMarkers } from "./utils/untrusted-content.js";
+import { updateFlexibleAsset, type RawDoc } from "./flexible-asset-update.js";
 
 
 // IT Glue region configuration
@@ -364,6 +365,35 @@ export class ITGlueClient {
     };
 
     return { data: data as T[], meta };
+  }
+
+  /**
+   * Raw GET: returns the parsed JSON:API document untouched (kebab-case keys,
+   * relationships and included preserved). Used where the camelCase
+   * deserialisation would lose information, e.g. flexible asset traits.
+   */
+  async getRaw(path: string, params: Record<string, unknown> = {}): Promise<RawDoc> {
+    const url = `${this.baseUrl}${path}${this.buildQueryString(params)}`;
+    const response = await fetch(url, {
+      method: "GET",
+      // A vendor redirect must never carry our credentials to another host.
+      redirect: "error",
+      headers: {
+        ...this.authHeaders(),
+        "Content-Type": "application/vnd.api+json",
+        Accept: "application/vnd.api+json",
+      },
+    });
+    if (!response.ok) {
+      const errorBody = await response.text();
+      throw new Error(`IT Glue API error (${response.status}): ${errorBody}`);
+    }
+    const json = (await response.json()) as RawDoc & { errors?: { detail?: string; title?: string }[] };
+    if (json.errors && json.errors.length > 0) {
+      const errorMessages = json.errors.map((e) => e.detail || e.title).join(", ");
+      throw new Error(`IT Glue API error: ${errorMessages}`);
+    }
+    return json as RawDoc;
   }
 
   async get<T>(path: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -1856,6 +1886,24 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
         },
       },
       {
+        name: "update_flexible_asset",
+        description:
+          "Set trait values on an existing flexible asset. PREVIEW BY DEFAULT: returns before/after per changed trait plus the record's updated_at, and writes nothing. To write, call again with confirm=true AND expected_updated_at set to the preview's updated_at (required; the write is refused without it or if the record changed). IT Glue replaces ALL traits on PATCH, so this tool reads the full record and resends every trait, then re-reads to verify the write (including related-item and password counts). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS. Writable field kinds: Text, Textbox, Number, Date, Select, Checkbox. Tag, Password and Upload fields are never changed. Records holding Upload values are refused; records holding Password values are refused unless the type is listed in ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS, in which case the existing password id is resent unchanged.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: ["string", "number"], description: "Flexible asset ID (positive integer)" },
+            traits: {
+              type: "object",
+              description: "Trait name-key (kebab-case, as defined on the asset type) to new value. Checkbox: boolean; Number: number; Date: YYYY-MM-DD; others: string.",
+            },
+            confirm: { type: "boolean", description: "Set true to actually write; requires expected_updated_at. Default false returns a preview only." },
+            expected_updated_at: { type: "string", description: "Required with confirm=true: the updated_at value returned by the preview. The write is refused if the record has changed since." },
+          },
+          required: ["id", "traits"],
+        },
+      },
+      {
         name: "search_flexible_assets",
         description: "Search for flexible assets in IT Glue (requires flexible_asset_type_id filter)",
         inputSchema: {
@@ -3047,6 +3095,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           ],
         };
       }
+
+      case "update_flexible_asset":
+        return updateFlexibleAsset(
+          client,
+          args as Record<string, unknown> | undefined,
+          process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
+          process.env.ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS
+        );
 
       case "search_user_metrics": {
         const dateFilter = buildUserMetricsDateFilter(

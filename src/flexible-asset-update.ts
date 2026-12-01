@@ -1,0 +1,381 @@
+/**
+ * update_flexible_asset: guarded read-merge-write for IT Glue flexible assets.
+ *
+ * IT Glue's PATCH /flexible_assets/:id REPLACES the whole traits object
+ * ("Any traits you don't specify will be deleted"), so a one-field update must
+ * resend every other trait. The existing read path (deserializeResource) camelCases
+ * trait keys and drops relationships, so this module does its own RAW reads.
+ */
+
+export const FA_ALLOWED_KINDS = ["Text", "Textbox", "Number", "Date", "Select", "Checkbox"] as const;
+
+export interface RawResource {
+  id: string;
+  type?: string;
+  attributes?: Record<string, unknown>;
+  relationships?: Record<string, { data?: unknown }>;
+}
+export interface RawDoc {
+  data: RawResource | RawResource[];
+  included?: RawResource[];
+}
+
+export interface RawClient {
+  getRaw(path: string, params?: Record<string, unknown>): Promise<RawDoc>;
+  patch<T>(path: string, body?: Record<string, unknown>): Promise<T>;
+}
+
+interface FieldDef {
+  nameKey: string;
+  kind: string;
+  required: boolean;
+}
+
+interface Snapshot {
+  updatedAt: string | null;
+  typeId: string;
+  traits: Record<string, unknown>;
+  relatedItems: number;
+  passwords: number;
+}
+
+type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
+
+const INCLUDE = "related_items,passwords";
+
+function fail(message: string): ToolResult {
+  return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
+}
+
+function ok(body: unknown): ToolResult {
+  return { content: [{ type: "text", text: JSON.stringify(body, null, 2) }] };
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function countOf(doc: RawDoc, rel: string, includedType: string): number {
+  const res = Array.isArray(doc.data) ? doc.data[0] : doc.data;
+  const fromIncluded = (doc.included ?? []).filter((i) => i.type === includedType).length;
+  const relData = res?.relationships?.[rel]?.data;
+  const fromRel = Array.isArray(relData) ? relData.length : 0;
+  return Math.max(fromIncluded, fromRel);
+}
+
+function snapshot(doc: RawDoc): Snapshot {
+  const res = Array.isArray(doc.data) ? doc.data[0] : doc.data;
+  const attrs = res?.attributes ?? {};
+  const traits = isPlainObject(attrs["traits"]) ? (attrs["traits"] as Record<string, unknown>) : {};
+  const updatedAt = attrs["updated-at"];
+  return {
+    updatedAt: typeof updatedAt === "string" ? updatedAt : null,
+    typeId: String(attrs["flexible-asset-type-id"] ?? ""),
+    traits,
+    relatedItems: countOf(doc, "related-items", "related-items"),
+    passwords: countOf(doc, "passwords", "passwords"),
+  };
+}
+
+function idOf(x: unknown): string | number | null {
+  if (typeof x === "number" && Number.isInteger(x)) return x;
+  if (typeof x === "string" && /^\d+$/.test(x)) return x;
+  if (isPlainObject(x)) {
+    const id = x["id"];
+    if (typeof id === "number" && Number.isInteger(id)) return id;
+    if (typeof id === "string" && /^\d+$/.test(id)) return id;
+  }
+  return null;
+}
+
+/**
+ * Read shape of a Tag trait -> write shape (one id, or an array of ids).
+ * Returns null when the value cannot be converted unambiguously.
+ */
+function tagReadToWrite(v: unknown): unknown {
+  if (isPlainObject(v) && Array.isArray(v["values"])) {
+    const ids = v["values"].map(idOf);
+    return ids.every((i) => i !== null) ? ids : null;
+  }
+  if (Array.isArray(v)) {
+    const ids = v.map(idOf);
+    return ids.every((i) => i !== null) ? ids : null;
+  }
+  return idOf(v);
+}
+
+/** Canonical form for equality checks. */
+function norm(kind: string, v: unknown): unknown {
+  if (kind === "Checkbox") return v === true || v === "true";
+  if (v === null || v === undefined || v === "") return null;
+  if (kind === "Number") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : String(v);
+  }
+  if (kind === "Tag") {
+    const arr = Array.isArray(v) ? v : [v];
+    return arr.map(String).sort();
+  }
+  return String(v);
+}
+
+function validateValue(f: FieldDef, v: unknown): string | null {
+  if (v === null) {
+    if (f.kind === "Checkbox") return `"${f.nameKey}" (Checkbox) must be true or false`;
+    if (f.required) return `"${f.nameKey}" is required and cannot be cleared`;
+    return null;
+  }
+  switch (f.kind) {
+    case "Checkbox":
+      return typeof v === "boolean" ? null : `"${f.nameKey}" (Checkbox) must be a boolean`;
+    case "Number":
+      return (typeof v === "number" && Number.isFinite(v)) || (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)))
+        ? null
+        : `"${f.nameKey}" (Number) must be a number or numeric string`;
+    case "Date":
+      return typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? null : `"${f.nameKey}" (Date) must be YYYY-MM-DD`;
+    default:
+      return typeof v === "string" ? null : `"${f.nameKey}" (${f.kind}) must be a string`;
+  }
+}
+
+async function readFields(client: RawClient, typeId: string): Promise<FieldDef[]> {
+  const doc = await client.getRaw(
+    `/flexible_asset_types/${typeId}/relationships/flexible_asset_fields`,
+    { page: { size: 1000, number: 1 } }
+  );
+  const list = Array.isArray(doc.data) ? doc.data : [doc.data];
+  return list.map((r) => ({
+    nameKey: String(r.attributes?.["name-key"] ?? ""),
+    kind: String(r.attributes?.["kind"] ?? ""),
+    required: r.attributes?.["required"] === true,
+  }));
+}
+
+export async function updateFlexibleAsset(
+  client: RawClient,
+  args: Record<string, unknown> | undefined,
+  writableTypeIdsEnv: string | undefined,
+  passwordPassthroughTypeIdsEnv?: string
+): Promise<ToolResult> {
+  const idStr = String(args?.["id"] ?? "");
+  if (!/^[1-9]\d*$/.test(idStr)) return fail("id must be a positive integer");
+  const requested = args?.["traits"];
+  if (!isPlainObject(requested) || Object.keys(requested).length === 0) {
+    return fail("traits must be a non-empty object of trait name-key -> value");
+  }
+  const confirm = args?.["confirm"] === true;
+  const expectedUpdatedAt =
+    typeof args?.["expected_updated_at"] === "string" ? (args["expected_updated_at"] as string) : undefined;
+
+  if (confirm && expectedUpdatedAt === undefined) {
+    return fail("confirm=true requires expected_updated_at: run the preview first and pass its updated_at as expected_updated_at; nothing was written");
+  }
+
+  // 1. Raw read.
+  const before = snapshot(await client.getRaw(`/flexible_assets/${idStr}`, { include: INCLUDE }));
+  if (!before.typeId) return fail("could not determine the record's flexible asset type; nothing written");
+
+  // 2. Type gate (empty/unset = refuse everything).
+  const allowedTypes = (writableTypeIdsEnv ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!allowedTypes.includes(before.typeId)) {
+    return fail(
+      `flexible asset type ${before.typeId} is not enabled for writes (ITGLUE_FA_WRITABLE_TYPE_IDS). Nothing was written.`
+    );
+  }
+
+  const passthroughTypes = (passwordPassthroughTypeIdsEnv ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const passwordPassthrough = passthroughTypes.includes(before.typeId);
+
+  // 3. Field definitions.
+  const fields = await readFields(client, before.typeId);
+  const byKey = new Map(fields.map((f) => [f.nameKey, f]));
+
+  // 4. Validate the request.
+  for (const [key, value] of Object.entries(requested)) {
+    const f = byKey.get(key);
+    if (!f) return fail(`"${key}" is not a field of this asset type. Use the kebab-case name-key. Nothing was written.`);
+    if (f.kind === "Password") return fail(`field "${key}" is a Password field; password traits can never be supplied. Nothing was written.`);
+    if (!(FA_ALLOWED_KINDS as readonly string[]).includes(f.kind)) {
+      return fail(
+        `field "${key}" has kind ${f.kind}, which this tool does not write (allowed: ${FA_ALLOWED_KINDS.join(", ")}). Nothing was written.`
+      );
+    }
+    const problem = validateValue(f, value);
+    if (problem) return fail(`${problem}. Nothing was written.`);
+  }
+
+  // 5. Build the full trait set from the current raw values.
+  const orphan = Object.keys(before.traits).filter((k) => !byKey.has(k));
+  if (orphan.length > 0) {
+    return fail(
+      `record has traits not defined by its type (${orphan.join(", ")}); a full-set write would delete them. Nothing was written.`
+    );
+  }
+  const full: Record<string, unknown> = {};
+  const passwordKeys: string[] = [];
+  for (const f of fields) {
+    if (f.kind === "Header") continue;
+    const cur = before.traits[f.nameKey];
+    const present = cur !== null && cur !== undefined;
+    if (f.kind === "Password") {
+      if (!present) continue;
+      if (!passwordPassthrough) {
+        return fail(`field "${f.nameKey}" is a Password field with a value; passwords are only passed through for types listed in ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS. Nothing was written.`);
+      }
+      const pid = idOf(cur);
+      if (pid === null || Array.isArray(cur) || isPlainObject(cur)) {
+        return fail(`Password field "${f.nameKey}" is not a bare id; cannot pass it through. Nothing was written.`);
+      }
+      full[f.nameKey] = pid;
+      passwordKeys.push(f.nameKey);
+      continue;
+    }
+    if (f.kind === "Upload") {
+      if (present) {
+        return fail(`field "${f.nameKey}" is an Upload field with a value; this version cannot round-trip uploads safely. Nothing was written.`);
+      }
+      continue;
+    }
+    if (f.kind === "Checkbox") {
+      full[f.nameKey] = present ? cur === true || cur === "true" : false;
+      continue;
+    }
+    if (!present) continue;
+    if (f.kind === "Tag") {
+      const w = tagReadToWrite(cur);
+      if (w === null) {
+        return fail(`Tag field "${f.nameKey}" has a value that cannot be converted to ids unambiguously. Nothing was written.`);
+      }
+      full[f.nameKey] = w;
+      continue;
+    }
+    if (["Text", "Textbox", "Number", "Date", "Select", "Percent"].includes(f.kind)) {
+      full[f.nameKey] = cur;
+      continue;
+    }
+    return fail(`field "${f.nameKey}" has unsupported kind ${f.kind} with a value. Nothing was written.`);
+  }
+  const sent: Record<string, unknown> = { ...full };
+  for (const [k, v] of Object.entries(requested)) sent[k] = v;
+
+  const changes = Object.keys(requested).map((k) => ({
+    key: k,
+    before: k in before.traits ? before.traits[k] : null,
+    after: requested[k],
+  }));
+  const untouched = Object.keys(full).filter((k) => !(k in requested) && !passwordKeys.includes(k));
+  const passwordNotes = passwordKeys.map((k) => `${k}: passed through unchanged (id only)`);
+
+  // 6. Preview (default): nothing written.
+  if (!confirm) {
+    return ok({
+      preview: true,
+      written: false,
+      id: idStr,
+      flexibleAssetTypeId: before.typeId,
+      updated_at: before.updatedAt,
+      updated_at_note: "Pass this value back as expected_updated_at when calling with confirm=true.",
+      changes,
+      untouchedKeysResent: untouched,
+      passwordTraits: passwordNotes,
+      relatedItems: before.relatedItems,
+      passwords: before.passwords,
+      note: "Nothing was written. IT Glue replaces all traits on PATCH, so the untouched keys are resent. Call again with confirm=true (and expected_updated_at set to updated_at above, which is required) to write.",
+    });
+  }
+
+  // 7. Re-check updated-at just before writing.
+  const recheck = snapshot(await client.getRaw(`/flexible_assets/${idStr}`));
+  if (recheck.updatedAt !== before.updatedAt) {
+    return fail(
+      `record changed during this operation (updated-at ${before.updatedAt} -> ${recheck.updatedAt}). Nothing was written; re-run the preview.`
+    );
+  }
+  if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== before.updatedAt) {
+    return fail(
+      `record updated-at is ${before.updatedAt}, not the expected ${expectedUpdatedAt}. Nothing was written; re-run the preview.`
+    );
+  }
+
+  try {
+    await client.patch(`/flexible_assets/${idStr}`, {
+      data: { type: "flexible-assets", attributes: { traits: sent } },
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const rejected = /\(4\d\d\)/.test(msg);
+    return fail(
+      `IT Glue rejected the PATCH: ${msg}. ${rejected ? "IT Glue rejects the whole request on a 4xx, so nothing was written." : "The outcome is unknown; re-read the record before retrying."}`
+    );
+  }
+
+  // 8. Verify with a fresh raw read.
+  const after = snapshot(await client.getRaw(`/flexible_assets/${idStr}`, { include: INCLUDE }));
+  const diffs: string[] = [];
+  for (const f of fields) {
+    if (f.kind === "Password" && passwordKeys.includes(f.nameKey)) {
+      const now = after.traits[f.nameKey];
+      if (now === undefined || now === null || String(idOf(now)) !== String(sent[f.nameKey])) {
+        diffs.push(`${f.nameKey}: password id changed or missing after write`);
+      }
+      continue;
+    }
+    if (f.kind === "Header" || f.kind === "Password" || f.kind === "Upload") continue;
+    const k = f.nameKey;
+    const raw = after.traits[k];
+    let got: unknown = raw;
+    if (f.kind === "Tag" && raw !== undefined && raw !== null) {
+      const c = tagReadToWrite(raw);
+      if (c === null) {
+        diffs.push(`${k}: tag value after write cannot be read back as ids`);
+        continue;
+      }
+      got = c;
+    }
+    const want = k in sent ? sent[k] : null;
+    if (JSON.stringify(norm(f.kind, got)) !== JSON.stringify(norm(f.kind, want))) {
+      diffs.push(
+        `${k}: expected ${JSON.stringify(want)} but found ${JSON.stringify(got ?? null)}${k in requested ? " (requested change)" : " (should be unchanged)"}`
+      );
+    }
+  }
+  for (const k of Object.keys(after.traits)) {
+    if (!byKey.has(k)) diffs.push(`${k}: unexpected trait present after write`);
+  }
+  if (after.relatedItems !== before.relatedItems) {
+    diffs.push(`related items count ${before.relatedItems} -> ${after.relatedItems}`);
+  }
+  if (after.passwords !== before.passwords) {
+    diffs.push(`passwords count ${before.passwords} -> ${after.passwords}`);
+  }
+
+  const verification = {
+    verified: diffs.length === 0,
+    changedKeysMatch: !diffs.some((d) => d.endsWith("(requested change)")),
+    otherKeysUnchanged: !diffs.some((d) => d.endsWith("(should be unchanged)") || d.includes("unexpected trait")),
+    relatedItems: { before: before.relatedItems, after: after.relatedItems },
+    passwords: { before: before.passwords, after: after.passwords },
+    differences: diffs,
+  };
+  if (diffs.length > 0) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: `WRITE APPLIED BUT VERIFICATION FAILED: ${diffs.join("; ")}\n${JSON.stringify(verification, null, 2)}`,
+        },
+      ],
+      isError: true,
+    };
+  }
+  return ok({
+    written: true,
+    id: idStr,
+    updatedAt: after.updatedAt,
+    changes,
+    untouchedKeysResent: untouched,
+    passwordTraits: passwordNotes,
+    verification,
+  });
+}
