@@ -32,6 +32,12 @@ export interface FieldDef {
   required: boolean;
   /** True when IT Glue uses this field as the asset's title ("use-for-title"). */
   useForTitle: boolean;
+  /** Human label ("name" attribute). */
+  label: string;
+  /** IT Glue "order" attribute, when numeric. */
+  order: number | null;
+  /** Parsed Select options; empty when none are defined or the kind is not Select. */
+  options: string[];
 }
 
 export interface Snapshot {
@@ -142,6 +148,27 @@ export function validateValue(f: FieldDef, v: unknown): string | null {
   }
 }
 
+/**
+ * IT Glue returns Select options as one newline-separated string in the field's
+ * `options` attribute. Trim each, drop blanks.
+ */
+export function parseSelectOptions(raw: unknown): string[] {
+  if (typeof raw !== "string") return [];
+  return raw.split(/\r?\n/).map((o) => o.trim()).filter((o) => o !== "");
+}
+
+/**
+ * Shared by create and update: refuses a Select value that is not one of the
+ * field's options (exact match; the options are trimmed, the value is compared
+ * as supplied). Returns null when the field is not a Select, the value is not a
+ * string, or the field has no parseable options (check skipped).
+ */
+export function checkSelectOption(f: FieldDef, value: unknown): string | null {
+  if (f.kind !== "Select" || typeof value !== "string" || f.options.length === 0) return null;
+  if (f.options.includes(value)) return null;
+  return `"${f.nameKey}" (Select) value ${JSON.stringify(value)} is not one of its options: ${f.options.map((o) => JSON.stringify(o)).join(", ")}`;
+}
+
 export async function readFields(client: RawClient, typeId: string): Promise<FieldDef[]> {
   const doc = await client.getRaw(
     `/flexible_asset_types/${typeId}/relationships/flexible_asset_fields`,
@@ -153,6 +180,9 @@ export async function readFields(client: RawClient, typeId: string): Promise<Fie
     kind: String(r.attributes?.["kind"] ?? ""),
     required: r.attributes?.["required"] === true,
     useForTitle: r.attributes?.["use-for-title"] === true,
+    label: String(r.attributes?.["name"] ?? ""),
+    order: typeof r.attributes?.["order"] === "number" ? (r.attributes["order"] as number) : null,
+    options: String(r.attributes?.["kind"] ?? "") === "Select" ? parseSelectOptions(r.attributes?.["options"]) : [],
   }));
 }
 
@@ -205,7 +235,8 @@ export async function updateFlexibleAsset(
         `field "${key}" has kind ${f.kind}, which this tool does not write (allowed: ${FA_ALLOWED_KINDS.join(", ")}). Nothing was written.`
       );
     }
-    const problem = validateValue(f, value);
+    // Only caller-supplied keys are checked; stored values resent from the record are not.
+    const problem = validateValue(f, value) ?? checkSelectOption(f, value);
     if (problem) return fail(`${problem}. Nothing was written.`);
   }
 

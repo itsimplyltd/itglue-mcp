@@ -129,6 +129,7 @@ If you do need the JWT fallback, provide it in whichever way matches your deploy
 ### Flexible Assets
 
 - **search_flexible_assets** - Search for flexible assets (requires flexible_asset_type_id)
+- **get_flexible_asset_type_fields** - Describe a type's fields (name-key, label, kind, required, Select options, whether the write tools can set it) so you can build traits for create/update. Field definitions only, read-only
 - **update_flexible_asset** - Set trait values on an existing flexible asset (preview by default). See [Updating flexible assets](#updating-flexible-assets)
 - **create_flexible_asset** - Create a flexible asset (preview by default, confirmed with a `preview_token`). See [Creating flexible assets](#creating-flexible-assets)
 

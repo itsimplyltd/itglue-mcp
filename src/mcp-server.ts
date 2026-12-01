@@ -23,6 +23,7 @@ import { buildDocumentCard, DOCUMENT_CARD_META } from "./card.builder.js";
 import { applyUntrustedContentMarkers } from "./utils/untrusted-content.js";
 import { updateFlexibleAsset, type RawDoc } from "./flexible-asset-update.js";
 import { createFlexibleAsset } from "./flexible-asset-create.js";
+import { getFlexibleAssetTypeFields } from "./flexible-asset-fields.js";
 
 
 // IT Glue region configuration
@@ -1887,6 +1888,18 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
         },
       },
       {
+        name: "get_flexible_asset_type_fields",
+        description:
+          "Describe the fields of one flexible asset type so you can build the traits for create_flexible_asset and update_flexible_asset. Returns the type name and, per field in order: name_key (the kebab-case key those tools accept), label, kind, required, use_for_title, options (Select fields only) and settable (false for Tag, Password, Upload and Header fields, which the write tools never set). Reads field definitions only, never any record data, and changes nothing. Get the type id from list_flexible_asset_types.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            flexible_asset_type_id: { type: ["string", "number"], description: "Flexible asset type ID (positive integer)" },
+          },
+          required: ["flexible_asset_type_id"],
+        },
+      },
+      {
         name: "update_flexible_asset",
         description:
           "Set trait values on an existing flexible asset. PREVIEW BY DEFAULT: returns before/after per changed trait plus the record's updated_at, and writes nothing. To write, call again with confirm=true AND expected_updated_at set to the preview's updated_at (required; the write is refused without it or if the record changed). IT Glue replaces ALL traits on PATCH, so this tool reads the full record and resends every trait, then re-reads to verify the write (including related-item and password counts). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS. Writable field kinds: Text, Textbox, Number, Date, Select, Checkbox. Tag, Password and Upload fields are never changed. Records holding Upload values are refused; records holding Password values are refused unless the type is listed in ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS, in which case the existing password id is resent unchanged.",
@@ -3116,6 +3129,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           ],
         };
       }
+
+      case "get_flexible_asset_type_fields":
+        return getFlexibleAssetTypeFields(client, args as Record<string, unknown> | undefined);
 
       case "update_flexible_asset":
         return updateFlexibleAsset(
