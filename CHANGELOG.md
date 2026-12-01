@@ -2,9 +2,12 @@
 
 ### Added
 
+- `create_flexible_asset`: preview-by-default creation of a flexible asset. Gated by `ITGLUE_FA_WRITABLE_TYPE_IDS`, requires every required field (a type with a required Tag, Password or Upload field cannot be created), sends unsupplied checkboxes as `false`, flags and refuses duplicate titles in the same organisation unless `allow_duplicate=true`, needs the preview's `preview_token` to confirm, and re-reads the new record to verify every supplied trait.
 - `update_flexible_asset`: preview-by-default update of flexible asset traits. Resends the full trait set (IT Glue PATCH replaces all traits), is gated by `ITGLUE_FA_WRITABLE_TYPE_IDS`, and re-reads to verify the write.
 
 ### Security
+
+- **`create_flexible_asset` preview token and organisation scope (ITG-017).** The `preview_token` is now `<issued_at_unix>.<hex>`, an HMAC-SHA256 with a server secret (`ITGLUE_FA_TOKEN_SECRET`, at least 32 characters, else a random per-process key so tokens do not survive a restart) over the canonical arguments and issue time. It expires after 10 minutes and is checked (malformed, expired, future-dated beyond 30s skew, `timingSafeEqual` mismatch) before any network call. It is not bound to a caller, as the server receives no caller identity. Creation is also limited to organisations listed in `ITGLUE_FA_CREATE_ORG_IDS`; unset or empty refuses create everywhere. `update_flexible_asset` is unaffected.
 
 - **Cross-tenant elicitation/confirmation misroute (gateway mode).** The
   "server reference" used by elicitation helpers (`src/utils/elicitation.ts`

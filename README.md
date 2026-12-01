@@ -52,7 +52,9 @@ The server accepts credentials via environment variables:
 | `ITGLUE_REGION` | API region: `us`, `eu`, or `au` (default: `us`) | No |
 | `ITGLUE_BASE_URL` | Override the IT Glue API base URL (advanced) | No |
 | `ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS` | Comma-separated flexible asset type IDs (that are also in `ITGLUE_FA_WRITABLE_TYPE_IDS`) whose Password traits `update_flexible_asset` resends unchanged, as the embedded password id read from the record. Default empty: such records are refused. | No |
-| `ITGLUE_FA_WRITABLE_TYPE_IDS` | Comma-separated flexible asset **type IDs** that `update_flexible_asset` may write. Unset or empty means the tool refuses every write. | No |
+| `ITGLUE_FA_WRITABLE_TYPE_IDS` | Comma-separated flexible asset **type IDs** that `update_flexible_asset` and `create_flexible_asset` may write. Unset or empty means the tool refuses every write. | No |
+| `ITGLUE_FA_CREATE_ORG_IDS` | Comma-separated organisation IDs in which `create_flexible_asset` may create records. Unset or empty means create is refused everywhere. `update_flexible_asset` is not affected. | No |
+| `ITGLUE_FA_TOKEN_SECRET` | HMAC key (at least 32 characters; shorter values are ignored) for `create_flexible_asset` preview tokens. If unset, a random key is generated per process, so tokens do not survive a restart or span replicas (run the preview again). | No |
 | `MCP_TRANSPORT` | Transport: `stdio` (local) or `http` (remote). Defaults to `stdio` when run via `npx`/`node`, and to `http` in the Docker image. | No |
 | `MCP_HTTP_PORT` | Port for HTTP transport (default: `8080`) | No |
 | `MCP_HTTP_HOST` | Bind address for HTTP transport (default: `0.0.0.0`) | No |
@@ -128,6 +130,7 @@ If you do need the JWT fallback, provide it in whichever way matches your deploy
 
 - **search_flexible_assets** - Search for flexible assets (requires flexible_asset_type_id)
 - **update_flexible_asset** - Set trait values on an existing flexible asset (preview by default). See [Updating flexible assets](#updating-flexible-assets)
+- **create_flexible_asset** - Create a flexible asset (preview by default, confirmed with a `preview_token`). See [Creating flexible assets](#creating-flexible-assets)
 
 ### Updating flexible assets
 
@@ -143,6 +146,18 @@ How it behaves:
 4. **Round-trip safety.** Tag values are converted from their read shape to ids; if that is not unambiguous the call is refused. A Checkbox that is absent on read is sent as an explicit `false`. A record holding an `Upload` value is refused. A record holding a `Password` value (read as the embedded password's id, never its secret) is refused unless its type is in `ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS`, in which case the id is resent unchanged and checked after the write; a Password key in `traits` is always refused. If IT Glue rejects the PATCH (for example the API key cannot touch passwords) the error is returned and nothing was written, since IT Glue rejects the whole request. as is a record with traits its type does not define. Password values are never returned.
 5. **Concurrency and flow.** The flow is: preview, then confirm with the preview's `updated_at`. `confirm=true` REQUIRES `expected_updated_at` and is refused without it. The record's `updated-at` is re-read immediately before the write, and the call is refused if it differs from `expected_updated_at` or from the first read.
 6. **Verification.** After the PATCH the record is re-read. Changed keys must equal the requested values, all other traits must be unchanged, and the related-item and password counts must be unchanged. Any difference is returned as an error beginning `WRITE APPLIED BUT VERIFICATION FAILED`, so a partial or lossy write cannot read as success.
+
+### Creating flexible assets
+
+`create_flexible_asset` takes `{ organization_id, flexible_asset_type_id, traits, confirm?, preview_token?, allow_duplicate? }`.
+
+1. **Type and organisation allow-lists.** Only types in `ITGLUE_FA_WRITABLE_TYPE_IDS` (the same list as `update_flexible_asset`) and only organisations in `ITGLUE_FA_CREATE_ORG_IDS` (create only). Unset or empty refuses everything. Both are checked first.
+2. **Validation.** Every key must be a field of the type, of kind `Text`, `Textbox`, `Number`, `Date`, `Select` or `Checkbox`, with a value of the right type. `Tag`, `Password` and `Upload` keys are always refused. Every required field must be supplied; a type with a required Tag, Password or Upload field cannot be created by this tool.
+3. **Body.** Only the supplied traits are sent, plus every Checkbox you did not supply as an explicit `false` (as in `update_flexible_asset`).
+4. **Duplicate guard.** The type's "use for title" field is read from its field definitions, and the organisation's existing records of that type are searched. A record with the same title (trimmed, case-insensitive) is flagged in the preview and refuses the confirm unless `allow_duplicate=true`. A type with no title field skips the check, and the preview says so.
+5. **Preview by default.** Writes nothing. Returns the organisation, the type, the exact traits that would be sent, any duplicate warning and a `preview_token`: `<issued_at_unix>.<hex>`, an HMAC-SHA256 (server secret) over the canonical arguments and the issue time. It is valid for 10 minutes and is not bound to a caller (the server receives no caller identity).
+6. **Confirm.** `confirm=true` REQUIRES the `preview_token`. The token is verified before any network call; if it is missing, malformed, expired, dated in the future (beyond 30 seconds of skew) or does not match the current arguments, nothing is written. All checks, including the duplicate guard, are re-run, then `POST /flexible_assets` is sent.
+7. **Verification.** The new record is re-read and every supplied trait compared (numbers numerically, an unticked checkbox as absent). Any difference is returned as an error beginning `CREATED BUT VERIFICATION FAILED`, with the new id.
 
 ### User Metrics
 
