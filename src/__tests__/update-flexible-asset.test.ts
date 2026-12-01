@@ -79,7 +79,7 @@ function assetDoc(
 const BASE_TRAITS = {
   "vendor-name": "Acme",
   notes: "hello",
-  seats: 5,
+  seats: "5.0",
   "renewal-date": "2026-06-30",
   tier: "Gold",
   managed: true,
@@ -205,7 +205,7 @@ describe("update_flexible_asset", () => {
     expect(sent.data.attributes.traits).toEqual({
       "vendor-name": "Acme",
       notes: "changed",
-      seats: 5,
+      seats: "5.0",
       "renewal-date": "2026-06-30",
       tier: "Gold",
       managed: true,
@@ -240,6 +240,31 @@ describe("update_flexible_asset", () => {
     const sent = JSON.parse((patches()[0][1] as RequestInit).body as string);
     expect(sent.data.attributes.traits.managed).toBe(false);
     expect(r.error).toBe(false);
+  });
+
+  it("accepts a number or numeric string and compares numerically on verify", async () => {
+    const after = { ...BASE_TRAITS, seats: "7.0" };
+    route([assetDoc(BASE_TRAITS), assetDoc(BASE_TRAITS), assetDoc(after, { updatedAt: T2 })]);
+    const r = await call({ id: ASSET, traits: { seats: 7 }, confirm: true });
+    expect(r.error).toBe(false);
+    const sent = JSON.parse((patches()[0][1] as RequestInit).body as string);
+    expect(sent.data.attributes.traits.seats).toBe(7);
+  });
+
+  it("resends an HTML textbox exactly as read", async () => {
+    const html = "<div>Text box<br></div>";
+    const traits = { ...BASE_TRAITS, notes: html };
+    route([assetDoc(traits), assetDoc(traits), assetDoc({ ...traits, tier: "Silver" }, { updatedAt: T2 })]);
+    await call({ id: ASSET, traits: { tier: "Silver" }, confirm: true });
+    const sent = JSON.parse((patches()[0][1] as RequestInit).body as string);
+    expect(sent.data.attributes.traits.notes).toBe(html);
+  });
+
+  it("refuses a record whose password trait is a bare id number", async () => {
+    route([assetDoc({ ...BASE_TRAITS, "admin-login": 98765 })]);
+    const r = await call({ id: ASSET, traits: { notes: "n" }, confirm: true });
+    expect(r.error).toBe(true);
+    expect(patches()).toHaveLength(0);
   });
 
   it("refuses a record that holds a password value", async () => {

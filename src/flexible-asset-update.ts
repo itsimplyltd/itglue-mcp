@@ -108,6 +108,10 @@ function tagReadToWrite(v: unknown): unknown {
 function norm(kind: string, v: unknown): unknown {
   if (kind === "Checkbox") return v === true || v === "true";
   if (v === null || v === undefined || v === "") return null;
+  if (kind === "Number") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : String(v);
+  }
   if (kind === "Tag") {
     const arr = Array.isArray(v) ? v : [v];
     return arr.map(String).sort();
@@ -125,7 +129,9 @@ function validateValue(f: FieldDef, v: unknown): string | null {
     case "Checkbox":
       return typeof v === "boolean" ? null : `"${f.nameKey}" (Checkbox) must be a boolean`;
     case "Number":
-      return typeof v === "number" && Number.isFinite(v) ? null : `"${f.nameKey}" (Number) must be a number`;
+      return (typeof v === "number" && Number.isFinite(v)) || (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)))
+        ? null
+        : `"${f.nameKey}" (Number) must be a number or numeric string`;
     case "Date":
       return typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? null : `"${f.nameKey}" (Date) must be YYYY-MM-DD`;
     default:
