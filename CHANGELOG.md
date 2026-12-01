@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- `update_flexible_asset`: preview-by-default update of flexible asset traits. Resends the full trait set (IT Glue PATCH replaces all traits), is gated by `ITGLUE_FA_WRITABLE_TYPE_IDS`, and re-reads to verify the write.
+
 ### Security
 
 - **Cross-tenant elicitation/confirmation misroute (gateway mode).** The
