@@ -1907,7 +1907,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       {
         name: "create_flexible_asset",
         description:
-          "Create a new flexible asset. PREVIEW BY DEFAULT: validates everything, returns the exact traits that would be sent, any duplicate-title warning and a preview_token, and writes nothing. To create, call again with the same arguments plus confirm=true AND preview_token (required; refused if missing or if any argument changed). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS. Every required field must be supplied; a type with a required Tag, Password or Upload field cannot be created by this tool. Settable field kinds: Text, Textbox, Number, Date, Select, Checkbox (Checkboxes not supplied are sent as false). Tag, Password and Upload keys are refused. If an existing record of the same type in the same organisation has the same title (the type's use-for-title field; trimmed, case-insensitive), confirm is refused unless allow_duplicate=true. After creating, the new record is re-read and every supplied trait is verified.",
+          "Create a new flexible asset. PREVIEW BY DEFAULT: validates everything, returns the exact traits that would be sent, any duplicate-title warning and a preview_token, and writes nothing. To create, call again with the same arguments plus confirm=true AND preview_token (required; refused if missing or if any argument changed). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS and organisations listed in ITGLUE_FA_CREATE_ORG_IDS. The preview_token is an HMAC that expires after 10 minutes. Every required field must be supplied; a type with a required Tag, Password or Upload field cannot be created by this tool. Settable field kinds: Text, Textbox, Number, Date, Select, Checkbox (Checkboxes not supplied are sent as false). Tag, Password and Upload keys are refused. If an existing record of the same type in the same organisation has the same title (the type's use-for-title field; trimmed, case-insensitive), confirm is refused unless allow_duplicate=true. After creating, the new record is re-read and every supplied trait is verified.",
         inputSchema: {
           type: "object",
           properties: {
@@ -3129,7 +3129,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         return createFlexibleAsset(
           client,
           args as Record<string, unknown> | undefined,
-          process.env.ITGLUE_FA_WRITABLE_TYPE_IDS
+          process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
+          process.env.ITGLUE_FA_CREATE_ORG_IDS,
+          process.env.ITGLUE_FA_TOKEN_SECRET
         );
 
       case "search_user_metrics": {

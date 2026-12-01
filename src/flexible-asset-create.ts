@@ -5,7 +5,7 @@
  * writable kinds, same value normalisation and verification) and adds a
  * preview token, a required-field check and a duplicate-title guard.
  */
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   FA_ALLOWED_KINDS,
   fail,
@@ -26,11 +26,38 @@ const NEVER_SET_KINDS = ["Password", "Tag", "Upload"];
 const DUPLICATE_PAGE_SIZE = 1000;
 const DUPLICATE_MAX_PAGES = 20;
 
-function canonicalToken(
+/** Preview tokens expire after this many seconds. */
+export const PREVIEW_TOKEN_TTL_SECONDS = 600;
+/** Tolerated clock skew for a token that looks issued in the future. */
+const TOKEN_SKEW_SECONDS = 30;
+const MIN_SECRET_LENGTH = 32;
+
+/**
+ * Fallback HMAC key: 32 random bytes generated once per process. Tokens signed
+ * with it do not survive a restart (or work across replicas), which is
+ * acceptable: the caller simply runs the preview again. Set
+ * ITGLUE_FA_TOKEN_SECRET (at least 32 characters) to make tokens stable.
+ */
+const PROCESS_SECRET = randomBytes(32);
+
+function tokenKey(secretEnv: string | undefined): Buffer {
+  const s = (secretEnv ?? "").trim();
+  return s.length >= MIN_SECRET_LENGTH ? Buffer.from(s, "utf8") : PROCESS_SECRET;
+}
+
+/**
+ * Token = `<issued_at_unix>.<hex hmac-sha256>` over the canonical JSON of the
+ * arguments plus issued_at. NOTE: the server receives no caller identity, so
+ * the token is not bound to a caller; it proves "a preview with these exact
+ * arguments was issued by this server recently", not who ran it.
+ */
+function signToken(
+  key: Buffer,
   organizationId: string,
   typeId: string,
   traits: Record<string, unknown>,
-  allowDuplicate: boolean
+  allowDuplicate: boolean,
+  issuedAt: number
 ): string {
   const sorted: Record<string, unknown> = {};
   for (const k of Object.keys(traits).sort()) sorted[k] = traits[k];
@@ -39,8 +66,38 @@ function canonicalToken(
     flexible_asset_type_id: typeId,
     traits: sorted,
     allow_duplicate: allowDuplicate,
+    issued_at: issuedAt,
   });
-  return createHash("sha256").update(canonical).digest("hex");
+  return `${issuedAt}.${createHmac("sha256", key).update(canonical).digest("hex")}`;
+}
+
+/** Returns a refusal reason, or null when the token is valid for these arguments. */
+function checkToken(
+  key: Buffer,
+  supplied: string | undefined,
+  nowSeconds: number,
+  organizationId: string,
+  typeId: string,
+  traits: Record<string, unknown>,
+  allowDuplicate: boolean
+): string | null {
+  const m = typeof supplied === "string" ? /^(\d{1,12})\.([0-9a-f]{64})$/.exec(supplied) : null;
+  if (!m) {
+    return "confirm=true requires the preview_token of an identical preview: run the preview first and pass its preview_token; nothing was written";
+  }
+  const issuedAt = Number(m[1]);
+  if (issuedAt > nowSeconds + TOKEN_SKEW_SECONDS) {
+    return "the preview_token is dated in the future and is refused; run the preview again; nothing was written";
+  }
+  if (nowSeconds - issuedAt > PREVIEW_TOKEN_TTL_SECONDS) {
+    return `the preview_token has expired (valid for ${PREVIEW_TOKEN_TTL_SECONDS} seconds): run the preview again; nothing was written`;
+  }
+  const expected = Buffer.from(signToken(key, organizationId, typeId, traits, allowDuplicate, issuedAt));
+  const got = Buffer.from(supplied as string);
+  if (expected.length !== got.length || !timingSafeEqual(expected, got)) {
+    return "the preview_token does not match these arguments (or was not issued by this server): run the preview first and pass its preview_token; nothing was written";
+  }
+  return null;
 }
 
 function titleKey(s: string): string {
@@ -75,7 +132,10 @@ async function findDuplicates(
 export async function createFlexibleAsset(
   client: RawClient,
   args: Record<string, unknown> | undefined,
-  writableTypeIdsEnv: string | undefined
+  writableTypeIdsEnv: string | undefined,
+  createOrgIdsEnv?: string | undefined,
+  tokenSecretEnv?: string | undefined,
+  now: () => number = Date.now
 ): Promise<ToolResult> {
   const orgStr = String(args?.["organization_id"] ?? "");
   if (!/^[1-9]\d*$/.test(orgStr)) return fail("organization_id must be a positive integer");
@@ -97,13 +157,22 @@ export async function createFlexibleAsset(
     );
   }
 
-  // The token only depends on the arguments, so a missing or stale one is refused before any call.
-  const token = canonicalToken(orgStr, typeStr, requested, allowDuplicate);
-  if (confirm && suppliedToken !== token) {
+  // 1b. Organisation gate, create only (unset/empty = refuse everywhere).
+  const allowedOrgs = (createOrgIdsEnv ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!allowedOrgs.includes(orgStr)) {
     return fail(
-      "confirm=true requires the preview_token of an identical preview: run the preview first and pass its preview_token; nothing was written"
+      `organisation ${orgStr} is not enabled for creating flexible assets (ITGLUE_FA_CREATE_ORG_IDS). Nothing was written.`
     );
   }
+
+  // The token is verified (signature, expiry, skew) before any network call.
+  const key = tokenKey(tokenSecretEnv);
+  const nowSeconds = Math.floor(now() / 1000);
+  if (confirm) {
+    const refusal = checkToken(key, suppliedToken, nowSeconds, orgStr, typeStr, requested, allowDuplicate);
+    if (refusal) return fail(refusal);
+  }
+  const token = signToken(key, orgStr, typeStr, requested, allowDuplicate, nowSeconds);
 
   // 2. Field definitions and validation.
   const fields = await readFields(client, typeStr);

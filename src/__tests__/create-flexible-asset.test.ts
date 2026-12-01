@@ -121,9 +121,10 @@ const GOOD = { "vendor-name": "Acme", seats: 5 };
 describe("create_flexible_asset", () => {
   beforeEach(() => {
     mockFetch.mockReset();
-    process.env = { ...originalEnv, ITGLUE_FA_WRITABLE_TYPE_IDS: TYPE_ID };
+    process.env = { ...originalEnv, ITGLUE_FA_WRITABLE_TYPE_IDS: TYPE_ID, ITGLUE_FA_CREATE_ORG_IDS: `${ORG},56` };
   });
   afterEach(() => {
+    vi.useRealTimers();
     process.env = originalEnv;
   });
 
@@ -207,11 +208,13 @@ describe("create_flexible_asset", () => {
     expect(body.organization_id).toBe(ORG);
     expect(body.flexible_asset_type_id).toBe(TYPE_ID);
     expect(body.traits).toEqual({ "vendor-name": "Acme", seats: 5, managed: true, active: false });
-    expect(body.preview_token).toMatch(/^[0-9a-f]{64}$/);
+    expect(body.preview_token).toMatch(/^\d+\.[0-9a-f]{64}$/);
     expect(posts()).toHaveLength(0);
   });
 
   it("the token ignores key order but changes with any argument", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     route();
     const a = await previewToken({ "vendor-name": "Acme", seats: 5 });
     const b = await previewToken({ seats: 5, "vendor-name": "Acme" });
@@ -312,5 +315,104 @@ describe("create_flexible_asset", () => {
     expect(r.text).toContain(NEW_ID);
     expect(r.text).toContain("vendor-name");
     expect(posts()).toHaveLength(1);
+  });
+});
+
+describe("create_flexible_asset token and organisation gate", () => {
+  const T0 = new Date("2026-01-01T00:00:00Z");
+  beforeEach(() => {
+    mockFetch.mockReset();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
+    process.env = { ...originalEnv, ITGLUE_FA_WRITABLE_TYPE_IDS: TYPE_ID, ITGLUE_FA_CREATE_ORG_IDS: ORG };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    process.env = originalEnv;
+  });
+
+  async function refused(args: Record<string, unknown>, text: string) {
+    mockFetch.mockClear();
+    const r = await call(args);
+    expect(r.error).toBe(true);
+    expect(r.text).toContain(text);
+    expect(r.text.toLowerCase()).toContain("nothing was written");
+    expect(posts()).toHaveLength(0);
+    expect(mockFetch).not.toHaveBeenCalled();
+  }
+
+  it("a good token passes", async () => {
+    route({ readBack: { "vendor-name": "Acme", seats: "5.0" } });
+    const token = await previewToken(GOOD);
+    vi.setSystemTime(new Date(T0.getTime() + 599_000));
+    const r = await call(base(GOOD, { confirm: true, preview_token: token }));
+    expect(r.error).toBe(false);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("refuses a token signed with a different secret", async () => {
+    route();
+    process.env.ITGLUE_FA_TOKEN_SECRET = "a".repeat(40);
+    const token = await previewToken(GOOD);
+    process.env.ITGLUE_FA_TOKEN_SECRET = "b".repeat(40);
+    await refused(base(GOOD, { confirm: true, preview_token: token }), "does not match");
+  });
+
+  it("ignores a secret shorter than 32 characters", async () => {
+    route();
+    process.env.ITGLUE_FA_TOKEN_SECRET = "short";
+    const token = await previewToken(GOOD);
+    delete process.env.ITGLUE_FA_TOKEN_SECRET;
+    const r = await call(base(GOOD, { confirm: true, preview_token: token }));
+    expect(r.text).not.toContain("does not match");
+  });
+
+  it("refuses an expired token", async () => {
+    route();
+    const token = await previewToken(GOOD);
+    vi.setSystemTime(new Date(T0.getTime() + 601_000));
+    await refused(base(GOOD, { confirm: true, preview_token: token }), "expired");
+  });
+
+  it("refuses a token issued in the future", async () => {
+    route();
+    const token = await previewToken(GOOD);
+    vi.setSystemTime(new Date(T0.getTime() - 120_000));
+    await refused(base(GOOD, { confirm: true, preview_token: token }), "future");
+  });
+
+  it("refuses a malformed token", async () => {
+    route();
+    await refused(base(GOOD, { confirm: true, preview_token: "not-a-token" }), "run the preview first");
+  });
+
+  it("refuses a tampered argument", async () => {
+    route();
+    const token = await previewToken(GOOD);
+    await refused(base({ ...GOOD, seats: 99 }, { confirm: true, preview_token: token }), "does not match");
+  });
+
+  it("refuses a token with a forged timestamp", async () => {
+    route();
+    const token = await previewToken(GOOD);
+    const [ts, mac] = token.split(".");
+    await refused(base(GOOD, { confirm: true, preview_token: `${Number(ts) + 5}.${mac}` }), "does not match");
+  });
+
+  it("refuses an organisation that is not listed, preview and confirm", async () => {
+    route();
+    await refused(base(GOOD, { organization_id: "77" }), "ITGLUE_FA_CREATE_ORG_IDS");
+    await refused(
+      base(GOOD, { organization_id: "77", confirm: true, preview_token: `1.${"0".repeat(64)}` }),
+      "ITGLUE_FA_CREATE_ORG_IDS"
+    );
+  });
+
+  it("an empty or unset org list refuses everywhere", async () => {
+    route();
+    process.env.ITGLUE_FA_CREATE_ORG_IDS = "";
+    await refused(base(GOOD), "ITGLUE_FA_CREATE_ORG_IDS");
+    delete process.env.ITGLUE_FA_CREATE_ORG_IDS;
+    await refused(base(GOOD), "ITGLUE_FA_CREATE_ORG_IDS");
   });
 });

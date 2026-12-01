@@ -53,6 +53,8 @@ The server accepts credentials via environment variables:
 | `ITGLUE_BASE_URL` | Override the IT Glue API base URL (advanced) | No |
 | `ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS` | Comma-separated flexible asset type IDs (that are also in `ITGLUE_FA_WRITABLE_TYPE_IDS`) whose Password traits `update_flexible_asset` resends unchanged, as the embedded password id read from the record. Default empty: such records are refused. | No |
 | `ITGLUE_FA_WRITABLE_TYPE_IDS` | Comma-separated flexible asset **type IDs** that `update_flexible_asset` and `create_flexible_asset` may write. Unset or empty means the tool refuses every write. | No |
+| `ITGLUE_FA_CREATE_ORG_IDS` | Comma-separated organisation IDs in which `create_flexible_asset` may create records. Unset or empty means create is refused everywhere. `update_flexible_asset` is not affected. | No |
+| `ITGLUE_FA_TOKEN_SECRET` | HMAC key (at least 32 characters; shorter values are ignored) for `create_flexible_asset` preview tokens. If unset, a random key is generated per process, so tokens do not survive a restart or span replicas (run the preview again). | No |
 | `MCP_TRANSPORT` | Transport: `stdio` (local) or `http` (remote). Defaults to `stdio` when run via `npx`/`node`, and to `http` in the Docker image. | No |
 | `MCP_HTTP_PORT` | Port for HTTP transport (default: `8080`) | No |
 | `MCP_HTTP_HOST` | Bind address for HTTP transport (default: `0.0.0.0`) | No |
@@ -149,12 +151,12 @@ How it behaves:
 
 `create_flexible_asset` takes `{ organization_id, flexible_asset_type_id, traits, confirm?, preview_token?, allow_duplicate? }`.
 
-1. **Type allow-list.** Only types in `ITGLUE_FA_WRITABLE_TYPE_IDS` (the same list as `update_flexible_asset`). Unset or empty refuses everything.
+1. **Type and organisation allow-lists.** Only types in `ITGLUE_FA_WRITABLE_TYPE_IDS` (the same list as `update_flexible_asset`) and only organisations in `ITGLUE_FA_CREATE_ORG_IDS` (create only). Unset or empty refuses everything. Both are checked first.
 2. **Validation.** Every key must be a field of the type, of kind `Text`, `Textbox`, `Number`, `Date`, `Select` or `Checkbox`, with a value of the right type. `Tag`, `Password` and `Upload` keys are always refused. Every required field must be supplied; a type with a required Tag, Password or Upload field cannot be created by this tool.
 3. **Body.** Only the supplied traits are sent, plus every Checkbox you did not supply as an explicit `false` (as in `update_flexible_asset`).
 4. **Duplicate guard.** The type's "use for title" field is read from its field definitions, and the organisation's existing records of that type are searched. A record with the same title (trimmed, case-insensitive) is flagged in the preview and refuses the confirm unless `allow_duplicate=true`. A type with no title field skips the check, and the preview says so.
-5. **Preview by default.** Writes nothing. Returns the organisation, the type, the exact traits that would be sent, any duplicate warning and a `preview_token` (the sha256 of the canonical arguments).
-6. **Confirm.** `confirm=true` REQUIRES the `preview_token`. It is recomputed from the current arguments; if it is missing or differs, nothing is written. All checks, including the duplicate guard, are re-run, then `POST /flexible_assets` is sent.
+5. **Preview by default.** Writes nothing. Returns the organisation, the type, the exact traits that would be sent, any duplicate warning and a `preview_token`: `<issued_at_unix>.<hex>`, an HMAC-SHA256 (server secret) over the canonical arguments and the issue time. It is valid for 10 minutes and is not bound to a caller (the server receives no caller identity).
+6. **Confirm.** `confirm=true` REQUIRES the `preview_token`. The token is verified before any network call; if it is missing, malformed, expired, dated in the future (beyond 30 seconds of skew) or does not match the current arguments, nothing is written. All checks, including the duplicate guard, are re-run, then `POST /flexible_assets` is sent.
 7. **Verification.** The new record is re-read and every supplied trait compared (numbers numerically, an unticked checkbox as absent). Any difference is returned as an error beginning `CREATED BUT VERIFICATION FAILED`, with the new id.
 
 ### User Metrics

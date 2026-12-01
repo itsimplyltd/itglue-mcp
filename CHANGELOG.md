@@ -7,6 +7,8 @@
 
 ### Security
 
+- **`create_flexible_asset` preview token and organisation scope (ITG-017).** The `preview_token` is now `<issued_at_unix>.<hex>`, an HMAC-SHA256 with a server secret (`ITGLUE_FA_TOKEN_SECRET`, at least 32 characters, else a random per-process key so tokens do not survive a restart) over the canonical arguments and issue time. It expires after 10 minutes and is checked (malformed, expired, future-dated beyond 30s skew, `timingSafeEqual` mismatch) before any network call. It is not bound to a caller, as the server receives no caller identity. Creation is also limited to organisations listed in `ITGLUE_FA_CREATE_ORG_IDS`; unset or empty refuses create everywhere. `update_flexible_asset` is unaffected.
+
 - **Cross-tenant elicitation/confirmation misroute (gateway mode).** The
   "server reference" used by elicitation helpers (`src/utils/elicitation.ts`
   — `elicitSelection` / `elicitText` / `elicitConfirmation`) was stored in a
