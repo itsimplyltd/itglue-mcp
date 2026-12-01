@@ -168,6 +168,10 @@ export async function updateFlexibleAsset(
   const expectedUpdatedAt =
     typeof args?.["expected_updated_at"] === "string" ? (args["expected_updated_at"] as string) : undefined;
 
+  if (confirm && expectedUpdatedAt === undefined) {
+    return fail("confirm=true requires expected_updated_at: run the preview first and pass its updated_at as expected_updated_at; nothing was written");
+  }
+
   // 1. Raw read.
   const before = snapshot(await client.getRaw(`/flexible_assets/${idStr}`, { include: INCLUDE }));
   if (!before.typeId) return fail("could not determine the record's flexible asset type; nothing written");
@@ -270,13 +274,14 @@ export async function updateFlexibleAsset(
       written: false,
       id: idStr,
       flexibleAssetTypeId: before.typeId,
-      updatedAt: before.updatedAt,
+      updated_at: before.updatedAt,
+      updated_at_note: "Pass this value back as expected_updated_at when calling with confirm=true.",
       changes,
       untouchedKeysResent: untouched,
       passwordTraits: passwordNotes,
       relatedItems: before.relatedItems,
       passwords: before.passwords,
-      note: "Nothing was written. IT Glue replaces all traits on PATCH, so the untouched keys are resent. Call again with confirm=true (and expected_updated_at set to updatedAt above) to write.",
+      note: "Nothing was written. IT Glue replaces all traits on PATCH, so the untouched keys are resent. Call again with confirm=true (and expected_updated_at set to updated_at above, which is required) to write.",
     });
   }
 

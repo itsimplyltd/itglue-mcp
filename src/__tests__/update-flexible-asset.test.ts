@@ -105,7 +105,10 @@ function patches() {
   return mockFetch.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === "PATCH");
 }
 
-async function call(args: Record<string, unknown>) {
+async function call(args: Record<string, unknown>, opts: { raw?: boolean } = {}) {
+  if (!opts.raw && args.confirm === true && args.expected_updated_at === undefined) {
+    args = { ...args, expected_updated_at: T1 };
+  }
   const server = createMcpServer({ apiKey: "test-api-key" });
   const [ct, st] = InMemoryTransport.createLinkedPair();
   await server.connect(st);
@@ -188,7 +191,7 @@ describe("update_flexible_asset", () => {
     expect(body.untouchedKeysResent).not.toContain("notes");
     expect(body.relatedItems).toBe(2);
     expect(body.passwords).toBe(1);
-    expect(body.updatedAt).toBe(T1);
+    expect(body.updated_at).toBe(T1);
     expect(patches()).toHaveLength(0);
     expect(r.text).not.toContain("SECRET-VALUE");
   });
@@ -344,6 +347,21 @@ describe("update_flexible_asset", () => {
     expect(r.error).toBe(true);
     expect(r.text).toContain("changed during");
     expect(patches()).toHaveLength(0);
+  });
+
+  it("refuses confirm=true without expected_updated_at and sends no PATCH", async () => {
+    route([assetDoc(BASE_TRAITS)]);
+    const r = await call({ id: ASSET, traits: { notes: "n" }, confirm: true }, { raw: true });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain("run the preview first");
+    expect(r.text).toContain("nothing was written");
+    expect(patches()).toHaveLength(0);
+  });
+
+  it("preview returns updated_at to pass back", async () => {
+    route([assetDoc(BASE_TRAITS)]);
+    const r = await call({ id: ASSET, traits: { notes: "n" } });
+    expect(JSON.parse(r.text).updated_at).toBe(T1);
   });
 
   it("refuses when expected_updated_at does not match", async () => {

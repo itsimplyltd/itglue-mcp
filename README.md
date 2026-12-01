@@ -137,11 +137,11 @@ If you do need the JWT fallback, provide it in whichever way matches your deploy
 
 How it behaves:
 
-1. **Preview by default.** With `confirm` omitted or false it writes nothing and returns before/after per changed trait, the untouched traits that would be resent, the record's `updatedAt`, and the counts of related items and embedded passwords.
+1. **Preview by default.** With `confirm` omitted or false it writes nothing and returns before/after per changed trait, the untouched traits that would be resent, the record's `updated_at`, and the counts of related items and embedded passwords.
 2. **Type allow-list.** Only types listed in `ITGLUE_FA_WRITABLE_TYPE_IDS` can be written. Unset means nothing is writable.
 3. **Writable kinds:** `Text`, `Textbox`, `Number`, `Date` (`YYYY-MM-DD`), `Select` and `Checkbox` (boolean). Requests for `Tag`, `Password`, `Upload` or any other kind, or for a key that is not a field of the type, are refused.
 4. **Round-trip safety.** Tag values are converted from their read shape to ids; if that is not unambiguous the call is refused. A Checkbox that is absent on read is sent as an explicit `false`. A record holding an `Upload` value is refused. A record holding a `Password` value (read as the embedded password's id, never its secret) is refused unless its type is in `ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS`, in which case the id is resent unchanged and checked after the write; a Password key in `traits` is always refused. If IT Glue rejects the PATCH (for example the API key cannot touch passwords) the error is returned and nothing was written, since IT Glue rejects the whole request. as is a record with traits its type does not define. Password values are never returned.
-5. **Concurrency.** With `confirm=true` the record's `updated-at` is re-read immediately before the write; the call is refused if it changed since the preview, or does not match `expected_updated_at`.
+5. **Concurrency and flow.** The flow is: preview, then confirm with the preview's `updated_at`. `confirm=true` REQUIRES `expected_updated_at` and is refused without it. The record's `updated-at` is re-read immediately before the write, and the call is refused if it differs from `expected_updated_at` or from the first read.
 6. **Verification.** After the PATCH the record is re-read. Changed keys must equal the requested values, all other traits must be unchanged, and the related-item and password counts must be unchanged. Any difference is returned as an error beginning `WRITE APPLIED BUT VERIFICATION FAILED`, so a partial or lossy write cannot read as success.
 
 ### User Metrics

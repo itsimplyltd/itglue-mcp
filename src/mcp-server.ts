@@ -1888,7 +1888,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       {
         name: "update_flexible_asset",
         description:
-          "Set trait values on an existing flexible asset. PREVIEW BY DEFAULT: returns before/after per changed trait and writes nothing until called again with confirm=true. IT Glue replaces ALL traits on PATCH, so this tool reads the full record and resends every trait, then re-reads to verify the write (including related-item and password counts). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS. Writable field kinds: Text, Textbox, Number, Date, Select, Checkbox. Tag, Password and Upload fields are never changed. Records holding Upload values are refused; records holding Password values are refused unless the type is listed in ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS, in which case the existing password id is resent unchanged.",
+          "Set trait values on an existing flexible asset. PREVIEW BY DEFAULT: returns before/after per changed trait plus the record's updated_at, and writes nothing. To write, call again with confirm=true AND expected_updated_at set to the preview's updated_at (required; the write is refused without it or if the record changed). IT Glue replaces ALL traits on PATCH, so this tool reads the full record and resends every trait, then re-reads to verify the write (including related-item and password counts). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS. Writable field kinds: Text, Textbox, Number, Date, Select, Checkbox. Tag, Password and Upload fields are never changed. Records holding Upload values are refused; records holding Password values are refused unless the type is listed in ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS, in which case the existing password id is resent unchanged.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1897,8 +1897,8 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
               type: "object",
               description: "Trait name-key (kebab-case, as defined on the asset type) to new value. Checkbox: boolean; Number: number; Date: YYYY-MM-DD; others: string.",
             },
-            confirm: { type: "boolean", description: "Set true to actually write. Default false returns a preview only." },
-            expected_updated_at: { type: "string", description: "The updatedAt value from the preview; the write is refused if the record has changed since." },
+            confirm: { type: "boolean", description: "Set true to actually write; requires expected_updated_at. Default false returns a preview only." },
+            expected_updated_at: { type: "string", description: "Required with confirm=true: the updated_at value returned by the preview. The write is refused if the record has changed since." },
           },
           required: ["id", "traits"],
         },
