@@ -170,6 +170,24 @@ export function checkSelectOption(f: FieldDef, value: unknown): string | null {
 }
 
 /**
+ * True when a supplied value sits on a Select field whose options could not be
+ * read, so checkSelectOption failed open and the value was NOT validated.
+ * Callers surface this to the caller (ITG-018 follow-up).
+ */
+export function unvalidatedSelect(f: FieldDef, value: unknown): boolean {
+  return f.kind === "Select" && typeof value === "string" && f.options.length === 0;
+}
+
+/** Output fields for unvalidated Select values; empty object when there are none. */
+export function unvalidatedSelectOutput(keys: string[]): { unvalidated_select_fields?: string[]; warning?: string } {
+  if (keys.length === 0) return {};
+  return {
+    unvalidated_select_fields: keys,
+    warning: `Select field(s) ${keys.join(", ")} had no readable options in IT Glue, so their values were not checked; confirm they match an option in IT Glue.`,
+  };
+}
+
+/**
  * Single place that reads a Select field's options from its attributes.
  * Prefers `default-value` (documented); falls back to `options` in case a
  * response ever carries it. Returns [] when neither yields a choice, in which
@@ -237,6 +255,7 @@ export async function updateFlexibleAsset(
   const byKey = new Map(fields.map((f) => [f.nameKey, f]));
 
   // 4. Validate the request.
+  const unvalidated: string[] = [];
   for (const [key, value] of Object.entries(requested)) {
     const f = byKey.get(key);
     if (!f) return fail(`"${key}" is not a field of this asset type. Use the kebab-case name-key. Nothing was written.`);
@@ -249,6 +268,7 @@ export async function updateFlexibleAsset(
     // Only caller-supplied keys are checked; stored values resent from the record are not.
     const problem = validateValue(f, value) ?? checkSelectOption(f, value);
     if (problem) return fail(`${problem}. Nothing was written.`);
+    if (unvalidatedSelect(f, value)) unvalidated.push(key);
   }
 
   // 5. Build the full trait set from the current raw values.
@@ -327,6 +347,7 @@ export async function updateFlexibleAsset(
       passwordTraits: passwordNotes,
       relatedItems: before.relatedItems,
       passwords: before.passwords,
+      ...unvalidatedSelectOutput(unvalidated),
       note: "Nothing was written. IT Glue replaces all traits on PATCH, so the untouched keys are resent. Call again with confirm=true (and expected_updated_at set to updated_at above, which is required) to write.",
     });
   }
@@ -409,7 +430,7 @@ export async function updateFlexibleAsset(
       content: [
         {
           type: "text",
-          text: `WRITE APPLIED BUT VERIFICATION FAILED: ${diffs.join("; ")}\n${JSON.stringify(verification, null, 2)}`,
+          text: `WRITE APPLIED BUT VERIFICATION FAILED: ${diffs.join("; ")}\n${JSON.stringify({ ...verification, ...unvalidatedSelectOutput(unvalidated) }, null, 2)}`,
         },
       ],
       isError: true,
@@ -423,5 +444,6 @@ export async function updateFlexibleAsset(
     untouchedKeysResent: untouched,
     passwordTraits: passwordNotes,
     verification,
+    ...unvalidatedSelectOutput(unvalidated),
   });
 }

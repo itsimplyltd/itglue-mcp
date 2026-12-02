@@ -9,6 +9,8 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   FA_ALLOWED_KINDS,
   checkSelectOption,
+  unvalidatedSelect,
+  unvalidatedSelectOutput,
   fail,
   idOf,
   isPlainObject,
@@ -179,6 +181,7 @@ export async function createFlexibleAsset(
   const fields = await readFields(client, typeStr);
   const byKey = new Map(fields.map((f) => [f.nameKey, f]));
 
+  const unvalidated: string[] = [];
   for (const [key, value] of Object.entries(requested)) {
     const f = byKey.get(key);
     if (!f) return fail(`"${key}" is not a field of this asset type. Use the kebab-case name-key. Nothing was written.`);
@@ -193,6 +196,7 @@ export async function createFlexibleAsset(
     if (value === null || value === undefined) return fail(`"${key}" is null; omit a field you do not want to set. Nothing was written.`);
     const problem = validateValue(f, value) ?? checkSelectOption(f, value);
     if (problem) return fail(`${problem}. Nothing was written.`);
+    if (unvalidatedSelect(f, value)) unvalidated.push(key);
   }
 
   for (const f of fields) {
@@ -249,6 +253,7 @@ export async function createFlexibleAsset(
         ? `${dupIds.length} existing record(s) in this organisation already have this title (ids ${dupIds.join(", ")}). Confirm will be refused unless allow_duplicate=true (a different allow_duplicate gives a different preview_token).`
         : null,
       preview_token: token,
+      ...unvalidatedSelectOutput(unvalidated),
       note: "Nothing was written. Call again with the same arguments plus confirm=true and preview_token to create.",
     });
   }
@@ -310,11 +315,11 @@ export async function createFlexibleAsset(
       content: [
         {
           type: "text",
-          text: `CREATED BUT VERIFICATION FAILED (new asset id ${createdId}): ${diffs.join("; ")}\n${JSON.stringify({ id: createdId, url, verification }, null, 2)}`,
+          text: `CREATED BUT VERIFICATION FAILED (new asset id ${createdId}): ${diffs.join("; ")}\n${JSON.stringify({ id: createdId, url, verification, ...unvalidatedSelectOutput(unvalidated) }, null, 2)}`,
         },
       ],
       isError: true,
     };
   }
-  return ok({ written: true, id: createdId, url, organization_id: orgStr, flexible_asset_type_id: typeStr, traits: sent, verification });
+  return ok({ written: true, id: createdId, url, organization_id: orgStr, flexible_asset_type_id: typeStr, traits: sent, verification, ...unvalidatedSelectOutput(unvalidated) });
 }

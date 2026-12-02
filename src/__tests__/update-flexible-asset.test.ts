@@ -437,3 +437,102 @@ describe("update_flexible_asset: Select options", () => {
     expect(sent.data.attributes.traits.tier).toBe("Legacy-Tier");
   });
 });
+
+describe("update_flexible_asset: unvalidated Select values (ITG-018 follow-up)", () => {
+  const F = fieldsDoc([
+    { key: "vendor-name", kind: "Text" },
+    { key: "notes", kind: "Textbox" },
+    { key: "tier", kind: "Select", options: "Gold\nSilver" },
+    { key: "free-select", kind: "Select", options: "  \n" },
+  ]);
+  const stored = { "vendor-name": "Acme", tier: "Gold" };
+  beforeEach(() => {
+    mockFetch.mockReset();
+    process.env = { ...originalEnv, ITGLUE_FA_WRITABLE_TYPE_IDS: TYPE_ID };
+  });
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it("flags an empty-options Select in the preview and the written result", async () => {
+    route([assetDoc(stored)], F);
+    const p = JSON.parse((await call({ id: ASSET, traits: { "free-select": "Whatever" } })).text);
+    expect(p.unvalidated_select_fields).toEqual(["free-select"]);
+    expect(p.warning).toContain("free-select");
+    expect(p.warning).toContain("were not checked");
+
+    const after = { ...stored, "free-select": "Whatever" };
+    route([assetDoc(stored), assetDoc(stored), assetDoc(after, { updatedAt: T2 })], F);
+    const r = await call({ id: ASSET, traits: { "free-select": "Whatever" }, confirm: true });
+    expect(r.error).toBe(false);
+    const w = JSON.parse(r.text);
+    expect(w.written).toBe(true);
+    expect(w.unvalidated_select_fields).toEqual(["free-select"]);
+    expect(w.warning).toContain("free-select");
+    expect(patches()).toHaveLength(1);
+  });
+
+  it("does not flag a Select with options and a valid value", async () => {
+    route([assetDoc(stored)], F);
+    const p = JSON.parse((await call({ id: ASSET, traits: { tier: "Silver" } })).text);
+    expect(p.unvalidated_select_fields).toBeUndefined();
+    expect(p.warning).toBeUndefined();
+    const after = { ...stored, tier: "Silver" };
+    route([assetDoc(stored), assetDoc(stored), assetDoc(after, { updatedAt: T2 })], F);
+    const w = JSON.parse((await call({ id: ASSET, traits: { tier: "Silver" }, confirm: true })).text);
+    expect(w.written).toBe(true);
+    expect(w.unvalidated_select_fields).toBeUndefined();
+    expect(w.warning).toBeUndefined();
+  });
+
+  it("still refuses an invalid value when options exist", async () => {
+    route([assetDoc(stored)], F);
+    const r = await call({ id: ASSET, traits: { tier: "Platinum" } });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain("Nothing was written.");
+  });
+
+  it("does not flag when no Select field is set", async () => {
+    route([assetDoc(stored)], F);
+    const p = JSON.parse((await call({ id: ASSET, traits: { notes: "x" } })).text);
+    expect(p.unvalidated_select_fields).toBeUndefined();
+    expect(p.warning).toBeUndefined();
+    const after = { ...stored, notes: "x" };
+    route([assetDoc(stored), assetDoc(stored), assetDoc(after, { updatedAt: T2 })], F);
+    const w = JSON.parse((await call({ id: ASSET, traits: { notes: "x" }, confirm: true })).text);
+    expect(w.written).toBe(true);
+    expect(w.unvalidated_select_fields).toBeUndefined();
+    expect(w.warning).toBeUndefined();
+  });
+});
+
+describe("update_flexible_asset: unvalidated Select gaps closed (ITG-018 follow-up)", () => {
+  const F = fieldsDoc([
+    { key: "vendor-name", kind: "Text" },
+    { key: "free-select", kind: "Select", options: "  \n" },
+  ]);
+  const stored = { "vendor-name": "Acme" };
+  beforeEach(() => {
+    mockFetch.mockReset();
+    process.env = { ...originalEnv, ITGLUE_FA_WRITABLE_TYPE_IDS: TYPE_ID };
+  });
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it("flags an empty-string value on an empty-options Select", async () => {
+    route([assetDoc(stored)], F);
+    const p = JSON.parse((await call({ id: ASSET, traits: { "free-select": "" } })).text);
+    expect(p.unvalidated_select_fields).toEqual(["free-select"]);
+  });
+
+  it("carries the warning on the verification-failed error", async () => {
+    const wrong = { "vendor-name": "Changed", "free-select": "Whatever" };
+    route([assetDoc(stored), assetDoc(stored), assetDoc(wrong, { updatedAt: T2 })], F);
+    const r = await call({ id: ASSET, traits: { "free-select": "Whatever" }, confirm: true });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain("WRITE APPLIED BUT VERIFICATION FAILED");
+    expect(r.text).toContain("unvalidated_select_fields");
+    expect(r.text).toContain("were not checked");
+  });
+});

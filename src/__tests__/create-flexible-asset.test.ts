@@ -468,3 +468,95 @@ describe("create_flexible_asset: Select options", () => {
     expect(r.error).toBe(false);
   });
 });
+
+describe("create_flexible_asset: unvalidated Select values (ITG-018 follow-up)", () => {
+  const F = fieldsDoc([
+    { key: "vendor-name", kind: "Text", required: true, title: true },
+    { key: "tier", kind: "Select", options: "Gold\nSilver" },
+    { key: "free-select", kind: "Select", options: "  \n" },
+  ]);
+  beforeEach(() => {
+    mockFetch.mockReset();
+    process.env = { ...originalEnv, ITGLUE_FA_WRITABLE_TYPE_IDS: TYPE_ID, ITGLUE_FA_CREATE_ORG_IDS: ORG };
+  });
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it("flags an empty-options Select in the preview and the written result", async () => {
+    const traits = { "vendor-name": "Acme", "free-select": "Whatever" };
+    route({ fields: F, readBack: traits });
+    const p = JSON.parse((await call(base(traits))).text);
+    expect(p.unvalidated_select_fields).toEqual(["free-select"]);
+    expect(p.warning).toContain("free-select");
+    expect(p.warning).toContain("were not checked");
+    const r = await call(base(traits, { confirm: true, preview_token: p.preview_token }));
+    expect(r.error).toBe(false);
+    const w = JSON.parse(r.text);
+    expect(w.written).toBe(true);
+    expect(w.unvalidated_select_fields).toEqual(["free-select"]);
+    expect(w.warning).toContain("free-select");
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("does not flag a Select with options and a valid value", async () => {
+    const traits = { "vendor-name": "Acme", tier: "Gold" };
+    route({ fields: F, readBack: traits });
+    const p = JSON.parse((await call(base(traits))).text);
+    expect(p.unvalidated_select_fields).toBeUndefined();
+    expect(p.warning).toBeUndefined();
+    const w = JSON.parse((await call(base(traits, { confirm: true, preview_token: p.preview_token }))).text);
+    expect(w.written).toBe(true);
+    expect(w.unvalidated_select_fields).toBeUndefined();
+    expect(w.warning).toBeUndefined();
+  });
+
+  it("still refuses an invalid value when options exist", async () => {
+    route({ fields: F });
+    const r = await call(base({ "vendor-name": "Acme", tier: "Platinum" }));
+    expect(r.error).toBe(true);
+    expect(r.text).toContain("Nothing was written.");
+  });
+
+  it("does not flag when no Select field is set", async () => {
+    const traits = { "vendor-name": "Acme" };
+    route({ fields: F, readBack: traits });
+    const p = JSON.parse((await call(base(traits))).text);
+    expect(p.unvalidated_select_fields).toBeUndefined();
+    expect(p.warning).toBeUndefined();
+    const w = JSON.parse((await call(base(traits, { confirm: true, preview_token: p.preview_token }))).text);
+    expect(w.unvalidated_select_fields).toBeUndefined();
+    expect(w.warning).toBeUndefined();
+  });
+});
+
+describe("create_flexible_asset: unvalidated Select gaps closed (ITG-018 follow-up)", () => {
+  const F = fieldsDoc([
+    { key: "vendor-name", kind: "Text", required: true, title: true },
+    { key: "free-select", kind: "Select", options: "  \n" },
+  ]);
+  beforeEach(() => {
+    mockFetch.mockReset();
+    process.env = { ...originalEnv, ITGLUE_FA_WRITABLE_TYPE_IDS: TYPE_ID, ITGLUE_FA_CREATE_ORG_IDS: ORG };
+  });
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it("flags an empty-string value on an empty-options Select", async () => {
+    route({ fields: F });
+    const p = JSON.parse((await call(base({ "vendor-name": "Acme", "free-select": "" }))).text);
+    expect(p.unvalidated_select_fields).toEqual(["free-select"]);
+  });
+
+  it("carries the warning on the verification-failed error", async () => {
+    const traits = { "vendor-name": "Acme", "free-select": "Whatever" };
+    route({ fields: F, readBack: { "vendor-name": "Different", "free-select": "Whatever" } });
+    const p = JSON.parse((await call(base(traits))).text);
+    const r = await call(base(traits, { confirm: true, preview_token: p.preview_token }));
+    expect(r.error).toBe(true);
+    expect(r.text).toContain("CREATED BUT VERIFICATION FAILED");
+    expect(r.text).toContain("unvalidated_select_fields");
+    expect(r.text).toContain("were not checked");
+  });
+});
