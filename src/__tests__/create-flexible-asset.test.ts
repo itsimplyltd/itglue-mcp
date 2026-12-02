@@ -48,7 +48,7 @@ function fieldsDoc(fields = FIELDS) {
         kind: f.kind,
         required: f.required ?? false,
         "use-for-title": f.title ?? false,
-        ...(f.options !== undefined ? { options: f.options } : {}),
+        ...(f.options !== undefined ? { "default-value": f.options } : {}),
       },
     })),
   };
