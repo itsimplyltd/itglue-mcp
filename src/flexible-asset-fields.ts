@@ -41,10 +41,12 @@ export async function getFlexibleAssetTypeFields(
       kind: f.kind,
       required: f.required,
       use_for_title: f.useForTitle,
-      ...(f.kind === "Select" ? { options: f.options } : {}),
+      ...(f.kind === "Select"
+        ? { options: f.options, ...(f.options.length === 0 ? { options_unavailable: true } : {}) }
+        : {}),
       settable: (FA_ALLOWED_KINDS as readonly string[]).includes(f.kind),
     })),
-    note: "Field definitions only; no records were read and nothing was changed. 'settable' means create_flexible_asset / update_flexible_asset can set the field; the type must still be enabled for writes.",
+    note: "Field definitions only; no records were read and nothing was changed. 'settable' means create_flexible_asset / update_flexible_asset can set the field; the type must still be enabled for writes. A Select field with options_unavailable true had no readable options, so its value is not validated; check it against IT Glue before writing.",
   });
 }
 

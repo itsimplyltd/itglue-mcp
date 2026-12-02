@@ -169,6 +169,17 @@ export function checkSelectOption(f: FieldDef, value: unknown): string | null {
   return `"${f.nameKey}" (Select) value ${JSON.stringify(value)} is not one of its options: ${f.options.map((o) => JSON.stringify(o)).join(", ")}`;
 }
 
+/**
+ * Single place that reads a Select field's options from its attributes.
+ * Prefers `default-value` (documented); falls back to `options` in case a
+ * response ever carries it. Returns [] when neither yields a choice, in which
+ * case callers fail open (no validation) and say so.
+ */
+export function selectOptionsFromAttributes(attrs: Record<string, unknown> | undefined): string[] {
+  const primary = parseSelectOptions(attrs?.["default-value"]);
+  return primary.length > 0 ? primary : parseSelectOptions(attrs?.["options"]);
+}
+
 export async function readFields(client: RawClient, typeId: string): Promise<FieldDef[]> {
   const doc = await client.getRaw(
     `/flexible_asset_types/${typeId}/relationships/flexible_asset_fields`,
@@ -182,7 +193,7 @@ export async function readFields(client: RawClient, typeId: string): Promise<Fie
     useForTitle: r.attributes?.["use-for-title"] === true,
     label: String(r.attributes?.["name"] ?? ""),
     order: typeof r.attributes?.["order"] === "number" ? (r.attributes["order"] as number) : null,
-    options: String(r.attributes?.["kind"] ?? "") === "Select" ? parseSelectOptions(r.attributes?.["options"]) : [],
+    options: String(r.attributes?.["kind"] ?? "") === "Select" ? selectOptionsFromAttributes(r.attributes) : [],
   }));
 }
 
