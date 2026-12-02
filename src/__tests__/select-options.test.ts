@@ -4,6 +4,7 @@ import {
   parseSelectOptions,
   selectOptionsFromAttributes,
   checkSelectOption,
+  unvalidatedSelect,
   type FieldDef,
 } from "../flexible-asset-update";
 
@@ -38,5 +39,15 @@ describe("checkSelectOption", () => {
   });
   it("fails open when no options could be read", () => {
     expect(checkSelectOption(sel([]), "anything")).toBeNull();
+  });
+});
+
+describe("unvalidatedSelect", () => {
+  it("is true only for a non-empty string on a Select with no readable options", () => {
+    expect(unvalidatedSelect(sel([]), "anything")).toBe(true);
+    expect(unvalidatedSelect(sel([]), "")).toBe(false);
+    expect(unvalidatedSelect(sel([]), 5)).toBe(false);
+    expect(unvalidatedSelect(sel(["Yes"]), "Yes")).toBe(false);
+    expect(unvalidatedSelect({ ...sel([]), kind: "Text" }, "x")).toBe(false);
   });
 });
