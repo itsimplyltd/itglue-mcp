@@ -175,7 +175,7 @@ export function checkSelectOption(f: FieldDef, value: unknown): string | null {
  * Callers surface this to the caller (ITG-018 follow-up).
  */
 export function unvalidatedSelect(f: FieldDef, value: unknown): boolean {
-  return f.kind === "Select" && typeof value === "string" && value !== "" && f.options.length === 0;
+  return f.kind === "Select" && typeof value === "string" && f.options.length === 0;
 }
 
 /** Output fields for unvalidated Select values; empty object when there are none. */
@@ -430,7 +430,7 @@ export async function updateFlexibleAsset(
       content: [
         {
           type: "text",
-          text: `WRITE APPLIED BUT VERIFICATION FAILED: ${diffs.join("; ")}\n${JSON.stringify(verification, null, 2)}`,
+          text: `WRITE APPLIED BUT VERIFICATION FAILED: ${diffs.join("; ")}\n${JSON.stringify({ ...verification, ...unvalidatedSelectOutput(unvalidated) }, null, 2)}`,
         },
       ],
       isError: true,

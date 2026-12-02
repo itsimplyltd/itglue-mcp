@@ -43,9 +43,9 @@ describe("checkSelectOption", () => {
 });
 
 describe("unvalidatedSelect", () => {
-  it("is true only for a non-empty string on a Select with no readable options", () => {
+  it("is true for any string, empty included, on a Select with no readable options", () => {
     expect(unvalidatedSelect(sel([]), "anything")).toBe(true);
-    expect(unvalidatedSelect(sel([]), "")).toBe(false);
+    expect(unvalidatedSelect(sel([]), "")).toBe(true);
     expect(unvalidatedSelect(sel([]), 5)).toBe(false);
     expect(unvalidatedSelect(sel(["Yes"]), "Yes")).toBe(false);
     expect(unvalidatedSelect({ ...sel([]), kind: "Text" }, "x")).toBe(false);

@@ -529,3 +529,34 @@ describe("create_flexible_asset: unvalidated Select values (ITG-018 follow-up)",
     expect(w.warning).toBeUndefined();
   });
 });
+
+describe("create_flexible_asset: unvalidated Select gaps closed (ITG-018 follow-up)", () => {
+  const F = fieldsDoc([
+    { key: "vendor-name", kind: "Text", required: true, title: true },
+    { key: "free-select", kind: "Select", options: "  \n" },
+  ]);
+  beforeEach(() => {
+    mockFetch.mockReset();
+    process.env = { ...originalEnv, ITGLUE_FA_WRITABLE_TYPE_IDS: TYPE_ID, ITGLUE_FA_CREATE_ORG_IDS: ORG };
+  });
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it("flags an empty-string value on an empty-options Select", async () => {
+    route({ fields: F });
+    const p = JSON.parse((await call(base({ "vendor-name": "Acme", "free-select": "" }))).text);
+    expect(p.unvalidated_select_fields).toEqual(["free-select"]);
+  });
+
+  it("carries the warning on the verification-failed error", async () => {
+    const traits = { "vendor-name": "Acme", "free-select": "Whatever" };
+    route({ fields: F, readBack: { "vendor-name": "Different", "free-select": "Whatever" } });
+    const p = JSON.parse((await call(base(traits))).text);
+    const r = await call(base(traits, { confirm: true, preview_token: p.preview_token }));
+    expect(r.error).toBe(true);
+    expect(r.text).toContain("CREATED BUT VERIFICATION FAILED");
+    expect(r.text).toContain("unvalidated_select_fields");
+    expect(r.text).toContain("were not checked");
+  });
+});

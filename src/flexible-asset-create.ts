@@ -315,7 +315,7 @@ export async function createFlexibleAsset(
       content: [
         {
           type: "text",
-          text: `CREATED BUT VERIFICATION FAILED (new asset id ${createdId}): ${diffs.join("; ")}\n${JSON.stringify({ id: createdId, url, verification }, null, 2)}`,
+          text: `CREATED BUT VERIFICATION FAILED (new asset id ${createdId}): ${diffs.join("; ")}\n${JSON.stringify({ id: createdId, url, verification, ...unvalidatedSelectOutput(unvalidated) }, null, 2)}`,
         },
       ],
       isError: true,

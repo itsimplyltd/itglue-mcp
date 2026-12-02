@@ -505,3 +505,34 @@ describe("update_flexible_asset: unvalidated Select values (ITG-018 follow-up)",
     expect(w.warning).toBeUndefined();
   });
 });
+
+describe("update_flexible_asset: unvalidated Select gaps closed (ITG-018 follow-up)", () => {
+  const F = fieldsDoc([
+    { key: "vendor-name", kind: "Text" },
+    { key: "free-select", kind: "Select", options: "  \n" },
+  ]);
+  const stored = { "vendor-name": "Acme" };
+  beforeEach(() => {
+    mockFetch.mockReset();
+    process.env = { ...originalEnv, ITGLUE_FA_WRITABLE_TYPE_IDS: TYPE_ID };
+  });
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it("flags an empty-string value on an empty-options Select", async () => {
+    route([assetDoc(stored)], F);
+    const p = JSON.parse((await call({ id: ASSET, traits: { "free-select": "" } })).text);
+    expect(p.unvalidated_select_fields).toEqual(["free-select"]);
+  });
+
+  it("carries the warning on the verification-failed error", async () => {
+    const wrong = { "vendor-name": "Changed", "free-select": "Whatever" };
+    route([assetDoc(stored), assetDoc(stored), assetDoc(wrong, { updatedAt: T2 })], F);
+    const r = await call({ id: ASSET, traits: { "free-select": "Whatever" }, confirm: true });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain("WRITE APPLIED BUT VERIFICATION FAILED");
+    expect(r.text).toContain("unvalidated_select_fields");
+    expect(r.text).toContain("were not checked");
+  });
+});
