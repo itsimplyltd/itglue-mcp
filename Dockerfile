@@ -1,5 +1,5 @@
-# node:26-alpine multi-arch index pinned by digest, resolved from Docker Hub 2026-10-02 (Node 26.10.0). Re-resolve deliberately when bumping (security review S5).
-FROM node:26.12.1-alpine@sha256:40cd011b55415bc894e45b02fdd5a5dfde056921b7d23a64c74f80497af48797 AS builder
+# node:26-alpine multi-arch index pinned by digest, resolved from Docker Hub 2026-12-03 (Node 26.13.1). Re-resolve deliberately when bumping (security review S5).
+FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS builder
 
 WORKDIR /app
 
@@ -14,7 +14,11 @@ RUN npm audit signatures
 COPY . .
 RUN npm run build
 
-FROM node:26.12.1-alpine@sha256:40cd011b55415bc894e45b02fdd5a5dfde056921b7d23a64c74f80497af48797 AS runner
+FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runner
+
+# Pick up Alpine security fixes published after the base image was built
+# (the pinned tag can lag the OS package fixes by weeks).
+RUN apk upgrade --no-cache
 
 LABEL io.modelcontextprotocol.server.name="io.github.WYRE-AI/itglue-mcp"
 
