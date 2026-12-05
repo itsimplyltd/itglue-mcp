@@ -55,6 +55,7 @@ The server accepts credentials via environment variables:
 | `ITGLUE_FA_WRITABLE_TYPE_IDS` | Comma-separated flexible asset **type IDs** that `update_flexible_asset` and `create_flexible_asset` may write. Unset or empty means the tool refuses every write. | No |
 | `ITGLUE_FA_CREATE_ORG_IDS` | Comma-separated organisation IDs in which `create_flexible_asset` may create records. Unset or empty means create is refused everywhere. `update_flexible_asset` is not affected. | No |
 | `ITGLUE_FA_TOKEN_SECRET` | HMAC key (at least 32 characters; shorter values are ignored) for `create_flexible_asset` preview tokens. If unset, a random key is generated per process, so tokens do not survive a restart or span replicas (run the preview again). | No |
+| `ITGLUE_CONFIG_WRITE_ENABLED` | Set to `true` to enable `update_configuration`. Unset or any other value: the tool refuses every call. Verify the sync detection live (see [Preview-first writes](#preview-first-writes-and-the-change-card)) before turning this on. | No |
 | `MCP_TRANSPORT` | Transport: `stdio` (local) or `http` (remote). Defaults to `stdio` when run via `npx`/`node`, and to `http` in the Docker image. | No |
 | `MCP_HTTP_PORT` | Port for HTTP transport (default: `8080`) | No |
 | `MCP_HTTP_HOST` | Bind address for HTTP transport (default: `0.0.0.0`) | No |
@@ -159,6 +160,22 @@ How it behaves:
 5. **Preview by default.** Writes nothing. Returns the organisation, the type, the exact traits that would be sent, any duplicate warning and a `preview_token`: `<issued_at_unix>.<hex>`, an HMAC-SHA256 (server secret) over the canonical arguments and the issue time. It is valid for 10 minutes and is not bound to a caller (the server receives no caller identity).
 6. **Confirm.** `confirm=true` REQUIRES the `preview_token`. The token is verified before any network call; if it is missing, malformed, expired, dated in the future (beyond 30 seconds of skew) or does not match the current arguments, nothing is written. All checks, including the duplicate guard, are re-run, then `POST /flexible_assets` is sent.
 7. **Verification.** The new record is re-read and every supplied trait compared (numbers numerically, an unticked checkbox as absent). Any difference is returned as an error beginning `CREATED BUT VERIFICATION FAILED`, with the new id.
+
+### Preview-first writes and the change card
+
+**Breaking change:** every write tool is now PREVIEW BY DEFAULT, as `update_flexible_asset` and `create_flexible_asset` already were. A call without `confirm: true` writes nothing and returns what would change. Callers that relied on an immediate write must now confirm.
+
+- Tools: `create_document`, `publish_document`, `archive_document`, `unarchive_document`, `create_document_section`, `update_document_section`, `delete_document_section`, `create_location`, `update_location`, `create_attachment`, `archive_configuration`, `unarchive_configuration`, plus `update_configuration`.
+- **Existing records** (update, archive, unarchive, publish, delete): the preview returns `updated_at`; `confirm: true` REQUIRES `expected_updated_at` and is refused if it is missing or stale. (Document sections that report no `updated-at` use a content hash as the version stamp.)
+- **Creates** (`create_document`, `create_document_section`, `create_location`, `create_attachment`): the preview returns a `preview_token` (HMAC over the arguments, valid 10 minutes, key `ITGLUE_FA_TOKEN_SECRET`); `confirm: true` REQUIRES it. Previews warn about a same-name location or document in the organisation.
+- After a write the record is re-read and verified where the API allows.
+- **Change card.** All of these tools (and the two flexible asset tools) advertise the MCP Apps card `ui://itglue/change-card.html`. Results carry a normalised `_card` (`action`, `entityType`, `recordName`, `recordUrl`, `changes[]`, `warnings[]`, `confirmArgs`); the card shows a before/after table and a Confirm button that calls the same tool back with `confirmArgs`, then shows the verification result. All IT Glue text is rendered as text, never markup. Hosts without MCP Apps support just see the extra `_card` key in the JSON. Rebuild the card with `npm run build:ui`.
+
+#### update_configuration
+
+Off unless `ITGLUE_CONFIG_WRITE_ENABLED=true`. Settable: `name`, `hostname`, `primary_ip`, `mac_address`, `default_gateway`, `serial_number`, `asset_tag`, `position`, `installed_by`, `purchased_by`, `notes`, `operating_system_notes`, `warranty_expires_at`, `installed_at`, `purchased_at`, `configuration_status_id`, `contact_id`, `location_id`, `manufacturer_id`, `model_id`, `operating_system_id`, `configuration_type_id`. Passwords, attachments, interfaces and `restricted` are never touched.
+
+**Sync safety.** A configuration synced from Datto RMM or Autotask is overwritten by the next sync. The library-normalised `psaIntegration` / `syncActive` are not reliable, so `get_configuration` and the `update_configuration` preview carry a `sync` block (`synced: true | false | "unknown"`, `sources`, `signals`) derived from the raw JSON:API document (`include=adapters_resources,rmm_records,rmm_adapters_resources`). On a synced or unknown record only `notes` can be changed.
 
 ### User Metrics
 

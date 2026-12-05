@@ -9,6 +9,8 @@
 
 export const FA_ALLOWED_KINDS = ["Text", "Textbox", "Number", "Date", "Select", "Checkbox"] as const;
 
+import { cardFor, change as cardChange, doneCard, type ChangeCard } from "./write-card.js";
+
 export interface RawResource {
   id: string;
   type?: string;
@@ -46,6 +48,8 @@ export interface Snapshot {
   traits: Record<string, unknown>;
   relatedItems: number;
   passwords: number;
+  name: string | null;
+  url: string | null;
 }
 
 export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -83,6 +87,8 @@ export function snapshot(doc: RawDoc): Snapshot {
     traits,
     relatedItems: countOf(doc, "related-items", "related-items"),
     passwords: countOf(doc, "passwords", "passwords"),
+    name: typeof attrs["name"] === "string" ? (attrs["name"] as string) : null,
+    url: typeof attrs["resource-url"] === "string" ? (attrs["resource-url"] as string) : null,
   };
 }
 
@@ -333,6 +339,14 @@ export async function updateFlexibleAsset(
   const untouched = Object.keys(full).filter((k) => !(k in requested) && !passwordKeys.includes(k));
   const passwordNotes = passwordKeys.map((k) => `${k}: passed through unchanged (id only)`);
 
+  const baseCard = (confirmArgs: Record<string, unknown> | null): ChangeCard =>
+    cardFor(
+      "update", "flexible asset", before.name, before.url,
+      changes.map((c) => cardChange(c.key, c.before, c.after)),
+      unvalidated.length > 0 ? [unvalidatedSelectOutput(unvalidated).warning as string] : [],
+      confirmArgs
+    );
+
   // 6. Preview (default): nothing written.
   if (!confirm) {
     return ok({
@@ -349,6 +363,7 @@ export async function updateFlexibleAsset(
       passwords: before.passwords,
       ...unvalidatedSelectOutput(unvalidated),
       note: "Nothing was written. IT Glue replaces all traits on PATCH, so the untouched keys are resent. Call again with confirm=true (and expected_updated_at set to updated_at above, which is required) to write.",
+      _card: baseCard({ id: idStr, traits: requested, confirm: true, expected_updated_at: before.updatedAt }),
     });
   }
 
@@ -425,12 +440,13 @@ export async function updateFlexibleAsset(
     passwords: { before: before.passwords, after: after.passwords },
     differences: diffs,
   };
+  const doneC = doneCard(baseCard(null), { written: true, verified: diffs.length === 0, differences: diffs, id: idStr });
   if (diffs.length > 0) {
     return {
       content: [
         {
           type: "text",
-          text: `WRITE APPLIED BUT VERIFICATION FAILED: ${diffs.join("; ")}\n${JSON.stringify({ ...verification, ...unvalidatedSelectOutput(unvalidated) }, null, 2)}`,
+          text: `WRITE APPLIED BUT VERIFICATION FAILED: ${diffs.join("; ")}\n${JSON.stringify({ ...verification, ...unvalidatedSelectOutput(unvalidated), _card: doneC }, null, 2)}`,
         },
       ],
       isError: true,
@@ -445,5 +461,6 @@ export async function updateFlexibleAsset(
     passwordTraits: passwordNotes,
     verification,
     ...unvalidatedSelectOutput(unvalidated),
+    _card: doneC,
   });
 }

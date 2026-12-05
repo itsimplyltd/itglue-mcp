@@ -24,6 +24,7 @@ import {
   MCP_APP_RESOURCE_MIME,
 } from "../card.builder.js";
 import { DOCUMENT_CARD_HTML } from "../generated/document-card-html.js";
+import { CARD_TOOLS } from "../write-card.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
@@ -66,7 +67,7 @@ describe("MCP Apps document card", () => {
       const client = await connectClient();
       const { tools } = await client.listTools();
       const others = tools.filter(
-        (t) => t._meta && !RENDERABLE_TOOLS.includes(t.name)
+        (t) => t._meta && !RENDERABLE_TOOLS.includes(t.name) && !(CARD_TOOLS as readonly string[]).includes(t.name)
       );
       expect(others).toEqual([]);
     });

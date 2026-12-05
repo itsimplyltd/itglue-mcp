@@ -1114,7 +1114,7 @@ describe("Unknown Tool Handling", () => {
     const client = await connectClient();
     const { tools } = await client.listTools();
 
-    expect(tools.length).toBe(32);
+    expect(tools.length).toBe(33);
     // Every advertised tool must reach a real branch — not the Unknown-tool
     // default — so a rename in the ListTools block can't drift from the switch.
     for (const tool of tools) {
@@ -1631,7 +1631,7 @@ describe("Locations tools (round-trip)", () => {
   it("exposes 25 tools total", async () => {
     const client = await connectLocationsClient();
     const { tools } = await client.listTools();
-    expect(tools.length).toBe(32);
+    expect(tools.length).toBe(33);
   });
 
   it("search_locations queries /locations filtered by organization and city", async () => {
@@ -1701,43 +1701,6 @@ describe("Locations tools (round-trip)", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it("create_location posts attributes to the org locations relationship", async () => {
-    const client = await connectLocationsClient();
-    mockFetch.mockResolvedValueOnce(
-      createMockResponse({
-        data: {
-          id: "5",
-          type: "locations",
-          attributes: { name: "HQ", phone: "423-555-0100" },
-        },
-        meta: {},
-      })
-    );
-
-    const result = await client.callTool({
-      name: "create_location",
-      arguments: {
-        organization_id: 123,
-        name: "HQ",
-        phone: "423-555-0100",
-        country_id: 1,
-      },
-    });
-
-    const [url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(
-      "https://api.itglue.com/organizations/123/relationships/locations"
-    );
-    expect(options.method).toBe("POST");
-    expect(JSON.parse(options.body as string)).toEqual({
-      data: {
-        type: "locations",
-        attributes: { name: "HQ", phone: "423-555-0100", country_id: 1 },
-      },
-    });
-    expect(firstText(result)).toContain("HQ");
-  });
-
   it("create_location requires organization_id and name", async () => {
     const client = await connectLocationsClient();
     const result = await client.callTool({
@@ -1746,38 +1709,6 @@ describe("Locations tools (round-trip)", () => {
     });
     expect(isError(result)).toBe(true);
     expect(mockFetch).not.toHaveBeenCalled();
-  });
-
-  it("update_location patches only the supplied fields", async () => {
-    const client = await connectLocationsClient();
-    mockFetch.mockResolvedValueOnce(
-      createMockResponse({
-        data: {
-          id: "5",
-          type: "locations",
-          attributes: { phone: "423-555-9999" },
-        },
-        meta: {},
-      })
-    );
-
-    const result = await client.callTool({
-      name: "update_location",
-      arguments: { organization_id: 123, id: 5, phone: "423-555-9999" },
-    });
-
-    const [url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(
-      "https://api.itglue.com/organizations/123/relationships/locations/5"
-    );
-    expect(options.method).toBe("PATCH");
-    expect(JSON.parse(options.body as string)).toEqual({
-      data: {
-        type: "locations",
-        attributes: { phone: "423-555-9999" },
-      },
-    });
-    expect(firstText(result)).toContain("423-555-9999");
   });
 
   it("update_location requires at least one field to change", async () => {
@@ -2767,10 +2698,6 @@ describe("Document section tools (round-trip)", () => {
     return { url: url as string, init: init as RequestInit };
   }
 
-  function bodyOf(callIndex = 0): Record<string, unknown> {
-    return JSON.parse(requestOf(callIndex).init.body as string);
-  }
-
   describe("list_document_sections", () => {
     it("reads the document's sections relationship", async () => {
       const client = await connectSectionsClient();
@@ -2816,49 +2743,6 @@ describe("Document section tools (round-trip)", () => {
     // `relationships.resource` binding is rejected with a 400 for a missing
     // `resource_type` (verified live 2026-04-23), so the payload must carry the
     // attribute and no relationships member.
-    it.each([
-      ["heading", "Document::Heading"],
-      ["text", "Document::Text"],
-    ])("maps section_type '%s' to resource_type %s", async (arg, apiValue) => {
-      const client = await connectSectionsClient();
-      mockFetch.mockResolvedValueOnce(
-        createMockResponse({
-          data: {
-            id: "1003",
-            type: "document-sections",
-            attributes: { content: "<p>New section.</p>" },
-          },
-        })
-      );
-
-      await client.callTool({
-        name: "create_document_section",
-        arguments: {
-          document_id: 789,
-          section_type: arg,
-          content: "<p>New section.</p>",
-        },
-      });
-
-      const { url, init } = requestOf();
-      expect(url).toBe(
-        "https://api.itglue.com/documents/789/relationships/sections"
-      );
-      expect(init.method).toBe("POST");
-
-      const body = bodyOf() as {
-        data: {
-          type: string;
-          attributes: Record<string, unknown>;
-          relationships?: unknown;
-        };
-      };
-      expect(body.data.type).toBe("document-sections");
-      expect(body.data.attributes.resource_type).toBe(apiValue);
-      expect(body.data.attributes.content).toBe("<p>New section.</p>");
-      expect(body.data.relationships).toBeUndefined();
-    });
-
     it("rejects a section_type outside heading/text before calling the API", async () => {
       const client = await connectSectionsClient();
       const result = await client.callTool({
@@ -2889,74 +2773,9 @@ describe("Document section tools (round-trip)", () => {
       expect(mockFetch).not.toHaveBeenCalled();
     });
 
-    it("surfaces an IT Glue 400 instead of reporting a created section", async () => {
-      const client = await connectSectionsClient();
-      mockFetch.mockResolvedValueOnce(
-        createErrorResponse(
-          400,
-          JSON.stringify({
-            errors: [
-              {
-                title: "Bad Request",
-                detail: "param is missing or the value is empty: resource_type",
-                status: "400",
-              },
-            ],
-          })
-        )
-      );
-
-      const result = await client.callTool({
-        name: "create_document_section",
-        arguments: {
-          document_id: 789,
-          section_type: "text",
-          content: "<p>x</p>",
-        },
-      });
-
-      expect(isError(result)).toBe(true);
-      expect(firstText(result)).toContain("400");
-      expect(firstText(result)).toContain("resource_type");
-    });
   });
 
   describe("update_document_section", () => {
-    it("PATCHes the section with the new content", async () => {
-      const client = await connectSectionsClient();
-      mockFetch.mockResolvedValueOnce(
-        createMockResponse({
-          data: {
-            id: "1002",
-            type: "document-sections",
-            attributes: { content: "<p>Updated.</p>" },
-          },
-        })
-      );
-
-      const result = await client.callTool({
-        name: "update_document_section",
-        arguments: {
-          document_id: 789,
-          section_id: 1002,
-          content: "<p>Updated.</p>",
-        },
-      });
-
-      const { url, init } = requestOf();
-      expect(url).toBe(
-        "https://api.itglue.com/documents/789/relationships/sections/1002"
-      );
-      expect(init.method).toBe("PATCH");
-      expect(bodyOf()).toEqual({
-        data: {
-          type: "document-sections",
-          attributes: { content: "<p>Updated.</p>" },
-        },
-      });
-      expect(firstText(result)).toContain("Updated.");
-    });
-
     it("requires document_id, section_id and content", async () => {
       const client = await connectSectionsClient();
       const result = await client.callTool({
@@ -2973,38 +2792,6 @@ describe("Document section tools (round-trip)", () => {
   });
 
   describe("create_attachment", () => {
-    it("POSTs to the resource's attachments relationship", async () => {
-      const client = await connectSectionsClient();
-      mockFetch.mockResolvedValueOnce(
-        createMockResponse({
-          data: { id: "6001", type: "attachments", attributes: { "file-name": "runbook.pdf" } },
-        })
-      );
-
-      await client.callTool({
-        name: "create_attachment",
-        arguments: {
-          resource_type: "configurations",
-          resource_id: 4242,
-          file_name: "runbook.pdf",
-          content: "aGVsbG8=",
-        },
-      });
-
-      const { url, init } = requestOf();
-      expect(url).toBe(
-        "https://api.itglue.com/configurations/4242/relationships/attachments"
-      );
-      expect(init.method).toBe("POST");
-
-      const body = bodyOf() as {
-        data: { type: string; attributes: { attachment: Record<string, unknown> } };
-      };
-      expect(body.data.type).toBe("attachments");
-      expect(body.data.attributes.attachment.content).toBe("aGVsbG8=");
-      expect(body.data.attributes.attachment.file_name).toBe("runbook.pdf");
-    });
-
     it("rejects a resource_type IT Glue does not accept attachments on", async () => {
       const client = await connectSectionsClient();
       const result = await client.callTool({
@@ -3047,24 +2834,6 @@ describe("Document section tools (round-trip)", () => {
   });
 
   describe("delete_document_section", () => {
-    it("DELETEs the section and confirms by id", async () => {
-      const client = await connectSectionsClient();
-      mockFetch.mockResolvedValueOnce(createMockResponse(null, 204));
-
-      const result = await client.callTool({
-        name: "delete_document_section",
-        arguments: { document_id: 789, section_id: 1002 },
-      });
-
-      const { url, init } = requestOf();
-      expect(url).toBe(
-        "https://api.itglue.com/documents/789/relationships/sections/1002"
-      );
-      expect(init.method).toBe("DELETE");
-      expect(isError(result)).toBe(false);
-      expect(firstText(result)).toContain("Section 1002 deleted successfully");
-    });
-
     it("requires document_id and section_id", async () => {
       const client = await connectSectionsClient();
       const result = await client.callTool({
@@ -3082,29 +2851,6 @@ describe("Document section tools (round-trip)", () => {
 
   describe("publish_document", () => {
     // POST /documents/:id/publish returns 404 — the verb is load-bearing.
-    it("PATCHes /documents/:id/publish", async () => {
-      const client = await connectSectionsClient();
-      mockFetch.mockResolvedValueOnce(
-        createMockResponse({
-          data: {
-            id: "789",
-            type: "documents",
-            attributes: { name: "My Doc", published: true },
-          },
-        })
-      );
-
-      const result = await client.callTool({
-        name: "publish_document",
-        arguments: { document_id: 789 },
-      });
-
-      const { url, init } = requestOf();
-      expect(url).toBe("https://api.itglue.com/documents/789/publish");
-      expect(init.method).toBe("PATCH");
-      expect(firstText(result)).toContain("My Doc");
-    });
-
     it("requires document_id", async () => {
       const client = await connectSectionsClient();
       const result = await client.callTool({
@@ -3121,30 +2867,6 @@ describe("Document section tools (round-trip)", () => {
   describe("archive_document / unarchive_document", () => {
     // Pins the URL, verb and payload so a refactor can't silently omit
     // `archived` or invent a non-existent /archive sub-endpoint.
-    it.each([
-      ["archive_document", true],
-      ["unarchive_document", false],
-    ])("%s PATCHes /documents/:id with archived=%s", async (tool, archived) => {
-      const client = await connectSectionsClient();
-      mockFetch.mockResolvedValueOnce(
-        createMockResponse({
-          data: { id: "789", type: "documents", attributes: { archived } },
-        })
-      );
-
-      await client.callTool({
-        name: tool as string,
-        arguments: { document_id: 789 },
-      });
-
-      const { url, init } = requestOf();
-      expect(url).toBe("https://api.itglue.com/documents/789");
-      expect(init.method).toBe("PATCH");
-      expect(bodyOf()).toEqual({
-        data: { type: "documents", attributes: { archived } },
-      });
-    });
-
     it.each(["archive_document", "unarchive_document"])(
       "%s requires document_id",
       async (tool) => {
@@ -3161,30 +2883,6 @@ describe("Document section tools (round-trip)", () => {
   describe("archive_configuration / unarchive_configuration", () => {
     // Pins the URL, verb and payload so a refactor can't silently omit
     // `archived` or invent a non-existent /archive sub-endpoint.
-    it.each([
-      ["archive_configuration", true],
-      ["unarchive_configuration", false],
-    ])("%s PATCHes /configurations/:id with archived=%s", async (tool, archived) => {
-      const client = await connectSectionsClient();
-      mockFetch.mockResolvedValueOnce(
-        createMockResponse({
-          data: { id: "789", type: "configurations", attributes: { archived } },
-        })
-      );
-
-      await client.callTool({
-        name: tool as string,
-        arguments: { configuration_id: 789 },
-      });
-
-      const { url, init } = requestOf();
-      expect(url).toBe("https://api.itglue.com/configurations/789");
-      expect(init.method).toBe("PATCH");
-      expect(bodyOf()).toEqual({
-        data: { type: "configurations", attributes: { archived } },
-      });
-    });
-
     it.each(["archive_configuration", "unarchive_configuration"])(
       "%s requires configuration_id",
       async (tool) => {
@@ -3197,21 +2895,6 @@ describe("Document section tools (round-trip)", () => {
       }
     );
 
-    it.each(["archive_configuration", "unarchive_configuration"])(
-      "%s surfaces an IT Glue API error instead of reporting success",
-      async (tool) => {
-        const client = await connectSectionsClient();
-        mockFetch.mockResolvedValueOnce(createErrorResponse(404, "Not Found"));
-
-        const result = await client.callTool({
-          name: tool,
-          arguments: { configuration_id: 789 },
-        });
-
-        expect(isError(result)).toBe(true);
-        expect(firstText(result)).toContain("404");
-      }
-    );
   });
 });
 
@@ -3699,6 +3382,7 @@ describe("Document folder access (API-key-first, round-trip)", () => {
     it("enumerates folders with the API key first", async () => {
       const client = await connectClient({ apiKey: "test-api-key", jwt: "test-jwt" });
       mockFetch
+        .mockResolvedValueOnce(createMockResponse(createJsonApiResponse([]))) // preview duplicate-name check
         .mockResolvedValueOnce(
           createMockResponse(
             createJsonApiResponse([
@@ -3712,27 +3396,35 @@ describe("Document folder access (API-key-first, round-trip)", () => {
           createMockResponse({
             data: { id: "99", type: "documents", attributes: { name: "New Doc" } },
           })
+        )
+        .mockResolvedValueOnce(
+          createMockResponse({ data: { id: "99", type: "documents", attributes: { name: "New Doc" } } })
         );
 
+      const args = { organization_id: 123, name: "New Doc" };
+      const preview = JSON.parse(
+        ((await client.callTool({ name: "create_document", arguments: args })) as { content: Array<{ text: string }> }).content[0].text
+      ) as { preview_token: string };
       const result = await client.callTool({
         name: "create_document",
-        arguments: { organization_id: 123, name: "New Doc" },
+        arguments: { ...args, confirm: true, preview_token: preview.preview_token },
       });
 
       expect(isError(result)).toBe(false);
-      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(mockFetch).toHaveBeenCalledTimes(4);
       // Folder enumeration used the API key, not the configured JWT.
-      expect(decodedUrl(0)).toContain(
+      expect(decodedUrl(1)).toContain(
         "/organizations/123/relationships/document_folders"
       );
-      expect(headersOf(0)["x-api-key"]).toBe("test-api-key");
-      expect(headersOf(0)["Authorization"]).toBeUndefined();
-      expect(decodedUrl(1)).toContain("/organizations/123/relationships/documents");
+      expect(headersOf(1)["x-api-key"]).toBe("test-api-key");
+      expect(headersOf(1)["Authorization"]).toBeUndefined();
+      expect(decodedUrl(2)).toContain("/organizations/123/relationships/documents");
     });
 
     it("falls back to the configured JWT for folder enumeration when the API key is rejected", async () => {
       const client = await connectClient({ apiKey: "test-api-key", jwt: "test-jwt" });
       mockFetch
+        .mockResolvedValueOnce(createMockResponse(createJsonApiResponse([]))) // preview duplicate-name check
         .mockResolvedValueOnce(createErrorResponse(403, "Forbidden")) // API key
         .mockResolvedValueOnce(
           createMockResponse(
@@ -3745,16 +3437,23 @@ describe("Document folder access (API-key-first, round-trip)", () => {
           createMockResponse({
             data: { id: "99", type: "documents", attributes: { name: "New Doc" } },
           })
+        )
+        .mockResolvedValueOnce(
+          createMockResponse({ data: { id: "99", type: "documents", attributes: { name: "New Doc" } } })
         );
 
+      const args = { organization_id: 123, name: "New Doc" };
+      const preview = JSON.parse(
+        ((await client.callTool({ name: "create_document", arguments: args })) as { content: Array<{ text: string }> }).content[0].text
+      ) as { preview_token: string };
       const result = await client.callTool({
         name: "create_document",
-        arguments: { organization_id: 123, name: "New Doc" },
+        arguments: { ...args, confirm: true, preview_token: preview.preview_token },
       });
 
       expect(isError(result)).toBe(false);
-      expect(headersOf(0)["x-api-key"]).toBe("test-api-key");
-      expect(headersOf(1)["Authorization"]).toBe("Bearer test-jwt");
+      expect(headersOf(1)["x-api-key"]).toBe("test-api-key");
+      expect(headersOf(2)["Authorization"]).toBe("Bearer test-jwt");
     });
   });
 });

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>IT Glue Change Card</title>
+    <style>
+      :root {
+        --brand-primary: #2563eb;
+        --brand-accent: #e5e7eb;
+        --brand-bg: #ffffff;
+        --brand-text: #333333;
+        --brand-muted: #666666;
+        --brand-line: #e6e6e6;
+        --brand-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--brand-bg); color: var(--brand-text); font-family: var(--brand-font); font-size: 14px; line-height: 1.45; padding: 16px; }
+      .card { max-width: 640px; border: 1px solid var(--brand-line); border-radius: 2px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05); overflow: hidden; }
+      .card__bar { height: 4px; background: var(--brand-primary); }
+      .card__bar--bad { background: #b91c1c; }
+      .card__body { padding: 18px 22px 22px; }
+      h1 { color: var(--brand-primary); font-size: 19px; font-weight: 600; margin: 0 0 12px; overflow-wrap: anywhere; }
+      h1 .name { color: var(--brand-text); }
+      .banner { padding: 6px 10px; border-radius: 2px; margin-bottom: 12px; font-size: 13px; overflow-wrap: anywhere; }
+      .banner--preview { background: var(--brand-accent); }
+      .banner--ok { background: #dcfce7; color: #14532d; }
+      .banner--bad { background: #fee2e2; color: #7f1d1d; }
+      .summary { margin: 0 0 12px; font-weight: 600; overflow-wrap: anywhere; }
+      table.changes { width: 100%; border-collapse: collapse; margin-bottom: 12px; table-layout: fixed; }
+      .changes th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--brand-muted); border-bottom: 1px solid var(--brand-line); padding: 4px 6px; }
+      .changes td { vertical-align: top; padding: 6px; border-bottom: 1px solid var(--brand-line); white-space: pre-wrap; overflow-wrap: anywhere; }
+      .changes td.field { font-weight: 600; width: 22%; }
+      .changes td.empty { color: var(--brand-muted); font-style: italic; }
+      .warnings { margin: 0 0 12px; padding-left: 18px; color: #92400e; }
+      .actions { display: flex; align-items: center; gap: 12px; }
+      button.confirm { background: var(--brand-primary); color: #fff; border: 0; border-radius: 2px; padding: 8px 18px; font-size: 14px; cursor: pointer; }
+      button.confirm:disabled { opacity: 0.6; cursor: default; }
+      .status { color: var(--brand-muted); }
+      .hint { color: var(--brand-muted); }
+      .loading { color: var(--brand-muted); font-style: italic; }
+    </style>
+    <!-- BRAND_INJECT: a server/gateway replaces this comment with
+         <script>window.__BRAND__={name,logoUrl,primaryColor,accentColor,bg,text}</script>. -->
+  </head>
+  <body>
+    <div id="root"><p class="loading">Loading change preview...</p></div>
+    <script type="module" src="./change-card.ts"></script>
+  </body>
+</html>

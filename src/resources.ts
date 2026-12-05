@@ -16,6 +16,8 @@ import {
   resolveBrandFromEnv,
 } from "./card.builder.js";
 import { DOCUMENT_CARD_HTML } from "./generated/document-card-html.js";
+import { CHANGE_CARD_HTML } from "./generated/change-card-html.js";
+import { CHANGE_CARD_RESOURCE_URI } from "./write-card.js";
 
 export interface McpResource {
   uri: string;
@@ -38,6 +40,12 @@ export function listResources(): McpResource[] {
       description: "Interactive MCP Apps card rendering an IT Glue document",
       mimeType: MCP_APP_RESOURCE_MIME,
     },
+    {
+      uri: CHANGE_CARD_RESOURCE_URI,
+      name: "IT Glue Change Card",
+      description: "Shared MCP Apps card previewing and confirming an IT Glue write (before/after, warnings, Confirm button)",
+      mimeType: MCP_APP_RESOURCE_MIME,
+    },
   ];
 }
 
@@ -49,6 +57,13 @@ export function readResource(uri: string): McpResourceContent {
       // Neutral by default; MCP_BRAND_* env vars inject a per-operator brand
       // at serve time (no rebuild needed). Empty brand = HTML served as-is.
       text: applyBrandInjection(DOCUMENT_CARD_HTML, resolveBrandFromEnv()),
+    };
+  }
+  if (uri === CHANGE_CARD_RESOURCE_URI) {
+    return {
+      uri,
+      mimeType: MCP_APP_RESOURCE_MIME,
+      text: applyBrandInjection(CHANGE_CARD_HTML, resolveBrandFromEnv()),
     };
   }
   throw new Error(`Unknown resource: ${uri}`);

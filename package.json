@@ -10,7 +10,7 @@
   ],
   "scripts": {
     "build": "tsc",
-    "build:ui": "vite build && node scripts/embed-ui.mjs",
+    "build:ui": "vite build && vite build -c vite.change-card.config.ts && node scripts/embed-ui.mjs",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
     "lint": "eslint src",

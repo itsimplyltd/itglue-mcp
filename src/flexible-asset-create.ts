@@ -24,6 +24,7 @@ import {
   type RawDoc,
   type ToolResult,
 } from "./flexible-asset-update.js";
+import { cardFor, change as cardChange, doneCard } from "./write-card.js";
 
 const NEVER_SET_KINDS = ["Password", "Tag", "Upload"];
 const DUPLICATE_PAGE_SIZE = 1000;
@@ -43,7 +44,7 @@ const MIN_SECRET_LENGTH = 32;
  */
 const PROCESS_SECRET = randomBytes(32);
 
-function tokenKey(secretEnv: string | undefined): Buffer {
+export function tokenKey(secretEnv: string | undefined): Buffer {
   const s = (secretEnv ?? "").trim();
   return s.length >= MIN_SECRET_LENGTH ? Buffer.from(s, "utf8") : PROCESS_SECRET;
 }
@@ -240,6 +241,15 @@ export async function createFlexibleAsset(
   const dupIds = duplicate.matchingIds ?? [];
   const isDuplicate = dupIds.length > 0;
 
+  const cardChanges = Object.entries(sent).map(([k, v]) => cardChange(k, null, v));
+  const cardWarnings: string[] = [];
+  if (isDuplicate) cardWarnings.push(`${dupIds.length} existing record(s) in this organisation already have this title (ids ${dupIds.join(", ")}).`);
+  const unv = unvalidatedSelectOutput(unvalidated).warning;
+  if (unv) cardWarnings.push(unv);
+  const titleVal = titleField && typeof sent[titleField.nameKey] === "string" ? (sent[titleField.nameKey] as string) : null;
+  const makeCard = (args2: Record<string, unknown> | null, url: string | null) =>
+    cardFor("create", "flexible asset", titleVal, url, cardChanges, cardWarnings, args2);
+
   // 5. Preview.
   if (!confirm) {
     return ok({
@@ -255,6 +265,10 @@ export async function createFlexibleAsset(
       preview_token: token,
       ...unvalidatedSelectOutput(unvalidated),
       note: "Nothing was written. Call again with the same arguments plus confirm=true and preview_token to create.",
+      _card: makeCard(
+        { organization_id: args?.["organization_id"], flexible_asset_type_id: args?.["flexible_asset_type_id"], traits: requested, ...(allowDuplicate ? { allow_duplicate: true } : {}), confirm: true, preview_token: token },
+        null
+      ),
     });
   }
 
@@ -310,16 +324,17 @@ export async function createFlexibleAsset(
     diffs = [`could not re-read the new record: ${e instanceof Error ? e.message : String(e)}`];
   }
   const verification = { verified: diffs.length === 0, differences: diffs };
+  const doneC = doneCard(makeCard(null, url), { written: true, verified: diffs.length === 0, differences: diffs, id: createdId });
   if (diffs.length > 0) {
     return {
       content: [
         {
           type: "text",
-          text: `CREATED BUT VERIFICATION FAILED (new asset id ${createdId}): ${diffs.join("; ")}\n${JSON.stringify({ id: createdId, url, verification, ...unvalidatedSelectOutput(unvalidated) }, null, 2)}`,
+          text: `CREATED BUT VERIFICATION FAILED (new asset id ${createdId}): ${diffs.join("; ")}\n${JSON.stringify({ id: createdId, url, verification, ...unvalidatedSelectOutput(unvalidated), _card: doneC }, null, 2)}`,
         },
       ],
       isError: true,
     };
   }
-  return ok({ written: true, id: createdId, url, organization_id: orgStr, flexible_asset_type_id: typeStr, traits: sent, verification, ...unvalidatedSelectOutput(unvalidated) });
+  return ok({ written: true, id: createdId, url, organization_id: orgStr, flexible_asset_type_id: typeStr, traits: sent, verification, ...unvalidatedSelectOutput(unvalidated), _card: doneC });
 }
