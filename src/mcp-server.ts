@@ -21,9 +21,24 @@ import { registerPromptHandlers } from "./prompts.js";
 import { registerResourceHandlers } from "./resources.js";
 import { buildDocumentCard, DOCUMENT_CARD_META } from "./card.builder.js";
 import { applyUntrustedContentMarkers } from "./utils/untrusted-content.js";
-import { updateFlexibleAsset, type RawDoc } from "./flexible-asset-update.js";
+import { updateFlexibleAsset, type RawDoc, type ToolResult } from "./flexible-asset-update.js";
 import { createFlexibleAsset } from "./flexible-asset-create.js";
 import { getFlexibleAssetTypeFields } from "./flexible-asset-fields.js";
+import {
+  archiveConfiguration,
+  archiveDocument,
+  createAttachment,
+  createDocumentGuarded,
+  createDocumentSection,
+  createLocation,
+  deleteDocumentSection,
+  publishDocument,
+  updateDocumentSection,
+  updateLocation,
+} from "./guarded-writes.js";
+import { syncBlockFor, updateConfiguration } from "./configuration-update.js";
+import { decorateWriteTools } from "./write-tool-defs.js";
+import { stampCardTool } from "./write-card.js";
 
 
 // IT Glue region configuration
@@ -1136,7 +1151,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
   return {
-    tools: [
+    tools: decorateWriteTools([
       // Organizations
       {
         name: "search_organizations",
@@ -2031,7 +2046,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
           required: [],
         },
       },
-    ],
+    ]),
   };
 });
 
@@ -2263,12 +2278,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             isError: true,
           };
         }
-        const config = await client.get(`/configurations/${args.id}`);
+        const config = await client.get<Record<string, unknown>>(`/configurations/${args.id}`);
+        // The normalised psaIntegration / syncActive are unreliable; add the sync block derived from
+        // the raw JSON:API document (see configuration-sync.ts).
+        const sync = await syncBlockFor(client, String(args.id));
         return {
           content: [
             {
               type: "text",
-              text: JSON.stringify(config, null, 2),
+              text: JSON.stringify({ ...config, sync }, null, 2),
             },
           ],
         };
@@ -2354,66 +2372,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         };
       }
 
-      case "create_location": {
-        if (!args?.organization_id || !args?.name) {
-          return {
-            content: [{ type: "text", text: "Error: organization_id and name are required" }],
-            isError: true,
-          };
-        }
-        // IT Glue accepts snake_case attribute keys on write (same precedent as
-        // document creation). The organization is supplied via the relationship
-        // path, so it is not repeated in attributes.
-        const argv = args as Record<string, unknown>;
-        const attributes: Record<string, unknown> = { name: argv.name };
-        const writableFields = [
-          "country_id", "region_id", "address_1", "address_2",
-          "city", "postal_code", "phone", "fax", "notes", "primary",
-        ];
-        for (const field of writableFields) {
-          const value = argv[field];
-          if (value !== undefined && value !== null) attributes[field] = value;
-        }
-        const newLocation = await client.post(
-          `/organizations/${args.organization_id}/relationships/locations`,
-          { data: { type: "locations", attributes } }
-        );
-        return {
-          content: [{ type: "text", text: JSON.stringify(newLocation, null, 2) }],
-        };
-      }
+      case "create_location":
+        return createLocation(client, (args ?? {}) as Record<string, unknown>, process.env.ITGLUE_FA_TOKEN_SECRET);
 
-      case "update_location": {
-        if (!args?.organization_id || !args?.id) {
-          return {
-            content: [{ type: "text", text: "Error: organization_id and id are required" }],
-            isError: true,
-          };
-        }
-        const argv = args as Record<string, unknown>;
-        const attributes: Record<string, unknown> = {};
-        const writableFields = [
-          "name", "country_id", "region_id", "address_1", "address_2",
-          "city", "postal_code", "phone", "fax", "notes", "primary",
-        ];
-        for (const field of writableFields) {
-          const value = argv[field];
-          if (value !== undefined && value !== null) attributes[field] = value;
-        }
-        if (Object.keys(attributes).length === 0) {
-          return {
-            content: [{ type: "text", text: "Error: provide at least one field to update (e.g. phone, address_1, city)" }],
-            isError: true,
-          };
-        }
-        const updatedLocation = await client.patch(
-          `/organizations/${args.organization_id}/relationships/locations/${args.id}`,
-          { data: { type: "locations", attributes } }
-        );
-        return {
-          content: [{ type: "text", text: JSON.stringify(updatedLocation, null, 2) }],
-        };
-      }
+      case "update_location":
+        return updateLocation(client, (args ?? {}) as Record<string, unknown>);
 
       // Passwords
       case "search_passwords": {
@@ -2721,7 +2684,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
       }
 
-      case "create_document": {
+      case "create_document":
+        return createDocumentGuarded(client, (args ?? {}) as Record<string, unknown>, process.env.ITGLUE_FA_TOKEN_SECRET, async (): Promise<{ doc: Record<string, unknown>; note?: string } | ToolResult> => {
         if (!args?.organization_id || !args?.name) {
           return {
             content: [{ type: "text", text: "Error: organization_id and name are required" }],
@@ -2831,14 +2795,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 content: args.content as string | undefined,
                 document_folder_id: folderId,
               });
-              return {
-                content: [
-                  {
-                    type: "text",
-                    text: `Note: the sibling document you referenced lives at the organization root, so the new document was also created at the root.\n\n${JSON.stringify(newDoc, null, 2)}`,
-                  },
-                ],
-              };
+              return { doc: newDoc, note: "the sibling document you referenced lives at the organization root, so the new document was also created at the root." };
             }
           }
         }
@@ -2849,10 +2806,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           content: args.content as string | undefined,
           document_folder_id: folderId,
         });
-        return {
-          content: [{ type: "text", text: JSON.stringify(newDoc, null, 2) }],
-        };
-      }
+        return { doc: newDoc };
+        });
 
       // Document Sections
       case "list_document_sections": {
@@ -2871,125 +2826,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         };
       }
 
-      case "create_document_section": {
-        if (!args?.document_id || !args?.section_type || !args?.content) {
-          return {
-            content: [{ type: "text", text: "Error: document_id, section_type, and content are required" }],
-            isError: true,
-          };
-        }
-        // IT Glue's API stores the section-type value in the `resource_type`
-        // attribute (values `Document::Text` / `Document::Heading`). The
-        // `section-type` field is accepted but ignored, and passing a
-        // `relationships.resource` binding triggers a 400 for missing
-        // `resource_type`. Verified live 2026-04-23.
-        const sectionTypeMap: Record<string, string> = {
-          heading: "Document::Heading",
-          text: "Document::Text",
-        };
-        const apiSectionType = sectionTypeMap[args.section_type as string];
-        if (!apiSectionType) {
-          return {
-            content: [{ type: "text", text: "Error: section_type must be 'heading' or 'text'" }],
-            isError: true,
-          };
-        }
-        const newSection = await client.post(
-          `/documents/${args.document_id}/relationships/sections`,
-          {
-            data: {
-              type: "document-sections",
-              attributes: {
-                resource_type: apiSectionType,
-                content: args.content,
-              },
-            },
-          }
-        );
-        return {
-          content: [{ type: "text", text: JSON.stringify(newSection, null, 2) }],
-        };
-      }
+      case "create_document_section":
+        return createDocumentSection(client, (args ?? {}) as Record<string, unknown>, process.env.ITGLUE_FA_TOKEN_SECRET);
 
-      case "update_document_section": {
-        if (!args?.document_id || !args?.section_id || !args?.content) {
-          return {
-            content: [{ type: "text", text: "Error: document_id, section_id, and content are required" }],
-            isError: true,
-          };
-        }
-        const updatedSection = await client.patch(
-          `/documents/${args.document_id}/relationships/sections/${args.section_id}`,
-          {
-            data: {
-              type: "document-sections",
-              attributes: {
-                content: args.content,
-              },
-            },
-          }
-        );
-        return {
-          content: [{ type: "text", text: JSON.stringify(updatedSection, null, 2) }],
-        };
-      }
+      case "update_document_section":
+        return updateDocumentSection(client, (args ?? {}) as Record<string, unknown>);
 
-      case "delete_document_section": {
-        if (!args?.document_id || !args?.section_id) {
-          return {
-            content: [{ type: "text", text: "Error: document_id and section_id are required" }],
-            isError: true,
-          };
-        }
-        await client.delete(
-          `/documents/${args.document_id}/relationships/sections/${args.section_id}`
-        );
-        return {
-          content: [{ type: "text", text: `Section ${args.section_id} deleted successfully` }],
-        };
-      }
+      case "delete_document_section":
+        return deleteDocumentSection(client, (args ?? {}) as Record<string, unknown>);
 
-      case "create_attachment": {
-        if (!args?.resource_type || !args?.resource_id || !args?.file_name || !args?.content) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: "Error: resource_type, resource_id, file_name, and content are required",
-              },
-            ],
-            isError: true,
-          };
-        }
-        if (!ATTACHABLE_RESOURCE_TYPES.includes(args.resource_type as typeof ATTACHABLE_RESOURCE_TYPES[number])) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Error: resource_type must be one of ${ATTACHABLE_RESOURCE_TYPES.join(", ")}`,
-              },
-            ],
-            isError: true,
-          };
-        }
-        const attachment = await client.post(
-          `/${args.resource_type}/${args.resource_id}/relationships/attachments`,
-          {
-            data: {
-              type: "attachments",
-              attributes: {
-                attachment: {
-                  content: stripDataUriPrefix(args.content as string),
-                  file_name: args.file_name,
-                },
-              },
-            },
-          }
-        );
-        return {
-          content: [{ type: "text", text: JSON.stringify(attachment, null, 2) }],
-        };
-      }
+      case "create_attachment":
+        return createAttachment(client, (args ?? {}) as Record<string, unknown>, ATTACHABLE_RESOURCE_TYPES, stripDataUriPrefix, process.env.ITGLUE_FA_TOKEN_SECRET);
 
       case "list_attachments": {
         if (!args?.resource_type || !args?.resource_id) {
@@ -3017,65 +2864,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         };
       }
 
-      case "publish_document": {
-        if (!args?.document_id) {
-          return {
-            content: [{ type: "text", text: "Error: document_id is required" }],
-            isError: true,
-          };
-        }
-        // Publish uses PATCH — POST returns 404
-        const published = await client.patch(`/documents/${args.document_id}/publish`);
-        return {
-          content: [{ type: "text", text: JSON.stringify(published, null, 2) }],
-        };
-      }
+      case "publish_document":
+        return publishDocument(client, (args ?? {}) as Record<string, unknown>);
 
       case "archive_document":
-      case "unarchive_document": {
-        if (!args?.document_id) {
-          return {
-            content: [{ type: "text", text: "Error: document_id is required" }],
-            isError: true,
-          };
-        }
-        // IT Glue toggles archive state via PATCH /documents/:id with the
-        // standard JSON:API document resource shape. There is no dedicated
-        // /archive sub-endpoint — only the `archived` boolean attribute.
-        const archived = name === "archive_document";
-        const result = await client.patch(`/documents/${args.document_id}`, {
-          data: {
-            type: "documents",
-            attributes: { archived },
-          },
-        });
-        return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-        };
-      }
+      case "unarchive_document":
+        return archiveDocument(client, (args ?? {}) as Record<string, unknown>, name === "archive_document");
 
       case "archive_configuration":
-      case "unarchive_configuration": {
-        if (!args?.configuration_id) {
-          return {
-            content: [{ type: "text", text: "Error: configuration_id is required" }],
-            isError: true,
-          };
-        }
-        // IT Glue toggles archive state via PATCH /configurations/:id with the
-        // standard JSON:API document resource shape. There is no dedicated
-        // /archive sub-endpoint — only the `archived` boolean attribute.
-        const archived = name === "archive_configuration";
-        const result = await client.patch(`/configurations/${args.configuration_id}`, {
-          data: {
-            type: "configurations",
-            attributes: { archived },
-          },
-        });
-        return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-        };
-      }
+      case "unarchive_configuration":
+        return archiveConfiguration(client, (args ?? {}) as Record<string, unknown>, name === "archive_configuration");
+
+      case "update_configuration":
+        return updateConfiguration(client, args as Record<string, unknown> | undefined, process.env.ITGLUE_CONFIG_WRITE_ENABLED);
 
       // Flexible Assets
       case "list_flexible_asset_types": {
@@ -3252,6 +3053,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
   })();
 
+  stampCardTool(request.params.name, result);
   return applyUntrustedContentMarkers(request.params.name, result);
 });
 
