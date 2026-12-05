@@ -225,3 +225,39 @@ describe("payload helpers", () => {
     expect(boundedConfirmArgs({ a: 1 }, [])).toEqual({ a: 1 });
   });
 });
+
+describe("Confirm tool resolution", () => {
+  it("accepts every guarded write tool name from the host and nothing else", async () => {
+    const { resolveConfirmTool, GUARDED_WRITE_TOOLS } = await import("../../ui/change-card-render.js");
+    const { CARD_TOOLS } = await import("../write-card.js");
+    expect([...GUARDED_WRITE_TOOLS].sort()).toEqual([...CARD_TOOLS].sort());
+    for (const t of CARD_TOOLS) expect(resolveConfirmTool(t)).toBe(t);
+  });
+
+  it.each(["search_passwords", "get_document", "delete_everything", "", undefined, null, 5])(
+    "refuses host tool name %s",
+    async (name) => {
+      const { resolveConfirmTool } = await import("../../ui/change-card-render.js");
+      expect(() => resolveConfirmTool(name)).toThrow();
+    }
+  );
+
+  it("a payload naming a different tool cannot redirect the call", async () => {
+    const { resolveConfirmTool } = await import("../../ui/change-card-render.js");
+    const card = baseCard({ tool: "search_passwords" });
+    // resolveConfirmTool takes only the host-supplied name; the payload is not an input.
+    expect(resolveConfirmTool("update_location")).toBe("update_location");
+    expect(card.tool).toBe("search_passwords");
+    expect(resolveConfirmTool.length).toBe(1);
+  });
+
+  it("the bridge source takes the name from toolInfo and never reads card.tool", () => {
+    const src = readFileSync(new URL("../../ui/change-card.ts", import.meta.url), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(src).toContain("toolInfo");
+    expect(src).toContain("resolveConfirmTool");
+    expect(src).not.toMatch(/card\.tool|\.tool\s*[;)=]\s*\n?.*toolName/);
+    expect(src).not.toContain("toolName");
+  });
+});

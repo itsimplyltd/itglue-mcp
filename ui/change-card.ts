@@ -7,7 +7,7 @@
  * result, including the verification outcome.
  */
 import { App } from "@modelcontextprotocol/ext-apps";
-import { cardFromText, renderCard, renderError, type ChangeCard } from "./change-card-render";
+import { cardFromText, renderCard, renderError, resolveConfirmTool, type ChangeCard } from "./change-card-render";
 
 interface Brand {
   primaryColor?: string;
@@ -32,7 +32,6 @@ const brand: Brand = window.__BRAND__ ?? {};
 
 const app = new App({ name: "IT Glue Change Card", version: "1.0.0" });
 const root = document.getElementById("root") as HTMLElement;
-let toolName: string | undefined;
 
 type ToolResult = { content?: Array<{ type: string; text?: string }>; isError?: boolean };
 
@@ -44,7 +43,6 @@ function show(result: ToolResult): void {
   const text = (result.content ?? []).find((c) => c.type === "text")?.text ?? "";
   const card = cardFromText(text);
   if (card) {
-    if (card.tool) toolName = card.tool;
     draw(card);
   } else if (result.isError && text) {
     renderError(document, root, text);
@@ -52,8 +50,8 @@ function show(result: ToolResult): void {
 }
 
 async function confirm(args: Record<string, unknown>): Promise<void> {
-  const name = toolName ?? (app.getHostContext()?.toolInfo?.tool?.name as string | undefined);
-  if (!name) throw new Error("the host did not say which tool produced this card");
+  // Host-supplied tool name only; the payload's own `tool` field is never trusted.
+  const name = resolveConfirmTool(app.getHostContext()?.toolInfo?.tool?.name);
   const result = (await app.callServerTool({ name, arguments: args })) as ToolResult;
   show(result);
 }

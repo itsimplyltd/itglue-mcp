@@ -24,6 +24,40 @@ export interface ChangeCard {
   result?: { written: boolean; verified: boolean | null; differences: string[]; id?: string | null };
 }
 
+/** The guarded write tools the Confirm button may call. Keep in sync with CARD_TOOLS in src/write-card.ts. */
+export const GUARDED_WRITE_TOOLS: readonly string[] = [
+  "create_document",
+  "publish_document",
+  "archive_document",
+  "unarchive_document",
+  "create_document_section",
+  "update_document_section",
+  "delete_document_section",
+  "create_location",
+  "update_location",
+  "create_attachment",
+  "archive_configuration",
+  "unarchive_configuration",
+  "create_flexible_asset",
+  "update_flexible_asset",
+  "update_configuration",
+];
+
+/**
+ * Tool name to call on Confirm. It comes ONLY from the host's toolInfo (the tool
+ * the host says produced this result), never from the payload, and must be a
+ * guarded write tool. Throws otherwise.
+ */
+export function resolveConfirmTool(hostToolName: unknown): string {
+  if (typeof hostToolName !== "string" || hostToolName === "") {
+    throw new Error("the host did not say which tool produced this card; refusing to call anything");
+  }
+  if (!GUARDED_WRITE_TOOLS.includes(hostToolName)) {
+    throw new Error("refusing to call a tool that is not a guarded write tool");
+  }
+  return hostToolName;
+}
+
 export type Confirm = (args: Record<string, unknown>) => Promise<void> | void;
 
 const ACTION_LABEL: Record<string, string> = {
