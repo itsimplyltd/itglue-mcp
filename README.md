@@ -31,10 +31,6 @@ export NODE_AUTH_TOKEN=$(gh auth token)   # or a PAT with read:packages
 npm install @wyre-ai/itglue-mcp
 ```
 
-The repo's `.npmrc` already points the `@wyre-ai` scope at GitHub Packages and
-reads the token from `NODE_AUTH_TOKEN`, so no further config is needed. The same applies
-to `npx @wyre-ai/itglue-mcp`.
-
 Or use the Docker image:
 
 ```bash
