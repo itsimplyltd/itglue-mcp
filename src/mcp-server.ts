@@ -1668,7 +1668,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       },
       {
         name: "update_document_section",
-        description: "Update the content of an existing IT Glue document section. Use list_document_sections to get section IDs. Call publish_document after editing.",
+        description: "Update the content of an existing IT Glue document section. Use list_document_sections to get section IDs. Call publish_document after editing. The updated_at this tool returns for a section is an opaque version stamp (a content hash), not a date: IT Glue does not change a section's updated-at on edit.",
         inputSchema: {
           type: "object",
           properties: {

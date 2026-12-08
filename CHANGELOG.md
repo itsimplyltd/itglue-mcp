@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Fixed
+
+- Guarded write tools: `confirm` sent as the string `"true"` (as clients with an out-of-date copy of the tool schema send it) was silently treated as no confirm and answered with another preview. It now confirms, still subject to `expected_updated_at` / `preview_token`; any other non-boolean `confirm` is refused with nothing written.
+- Document sections: IT Glue does not move a section's `updated-at` when its content is edited, so the concurrency guard could not detect a stale preview. The section guard value is now an opaque version stamp (a hash of updated-at, content and kind), returned as `updated_at` and passed back as `expected_updated_at`.
+- Document sections: verification compared IT Glue's re-saved HTML byte for byte, so successful writes were reported as `WRITE APPLIED BUT VERIFICATION FAILED`. Matching visible text now counts as verified.
+- Create tools (`create_document`, `create_document_section`, `create_location`, `create_attachment`, `create_flexible_asset`): a `preview_token` is now single-use, so confirming the same preview twice no longer creates the record twice.
+
 ### Added
 
 - `create_flexible_asset`: preview-by-default creation of a flexible asset. Gated by `ITGLUE_FA_WRITABLE_TYPE_IDS`, requires every required field (a type with a required Tag, Password or Upload field cannot be created), sends unsupplied checkboxes as `false`, flags and refuses duplicate titles in the same organisation unless `allow_duplicate=true`, needs the preview's `preview_token` to confirm, and re-reads the new record to verify every supplied trait.
