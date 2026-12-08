@@ -9,6 +9,7 @@
 
 export const FA_ALLOWED_KINDS = ["Text", "Textbox", "Number", "Date", "Select", "Checkbox"] as const;
 
+import { readConfirm } from "./confirm-flag.js";
 import { cardFor, change as cardChange, doneCard, type ChangeCard } from "./write-card.js";
 
 export interface RawResource {
@@ -233,7 +234,9 @@ export async function updateFlexibleAsset(
   if (!isPlainObject(requested) || Object.keys(requested).length === 0) {
     return fail("traits must be a non-empty object of trait name-key -> value");
   }
-  const confirm = args?.["confirm"] === true;
+  const flag = readConfirm(args);
+  if (flag.error) return fail(flag.error);
+  const confirm = flag.confirm;
   const expectedUpdatedAt =
     typeof args?.["expected_updated_at"] === "string" ? (args["expected_updated_at"] as string) : undefined;
 

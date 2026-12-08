@@ -15,6 +15,8 @@ import { createHmac, timingSafeEqual, createHash } from "node:crypto";
 import { PREVIEW_TOKEN_TTL_SECONDS, tokenKey } from "./flexible-asset-create.js";
 import { fail, isPlainObject, ok, type RawClient, type RawDoc, type RawResource, type ToolResult } from "./flexible-asset-update.js";
 import { detectConfigSync, readConfigurationRaw } from "./configuration-sync.js";
+import { isConfirm, readConfirm } from "./confirm-flag.js";
+import { consumePreviewToken } from "./token-replay.js";
 import {
   attrOf,
   cardFor,
@@ -148,7 +150,9 @@ interface ExistingSpec {
 
 async function runExisting(spec: ExistingSpec): Promise<ToolResult> {
   const { args } = spec;
-  const confirm = args["confirm"] === true;
+  const flag = readConfirm(args);
+  if (flag.error) return fail(flag.error);
+  const confirm = flag.confirm;
   const expected = typeof args["expected_updated_at"] === "string" ? (args["expected_updated_at"] as string) : undefined;
   if (confirm && expected === undefined) {
     return fail("confirm=true requires expected_updated_at: run the preview first and pass its updated_at as expected_updated_at; nothing was written");
@@ -228,7 +232,9 @@ interface CreateSpec {
 }
 
 async function runCreate(spec: CreateSpec): Promise<ToolResult> {
-  const confirm = spec.args["confirm"] === true;
+  const flag = readConfirm(spec.args);
+  if (flag.error) return fail(flag.error);
+  const confirm = flag.confirm;
   const key = tokenKey(spec.tokenSecret);
   const nowSeconds = Math.floor(spec.now() / 1000);
   if (confirm) {
@@ -248,6 +254,8 @@ async function runCreate(spec: CreateSpec): Promise<ToolResult> {
       )
     );
   }
+  const replay = consumePreviewToken(String(spec.args["preview_token"]), nowSeconds, PREVIEW_TOKEN_TTL_SECONDS);
+  if (replay) return fail(replay);
   let made;
   try {
     made = await spec.create();
@@ -281,7 +289,7 @@ export async function createLocation(client: WriteClient, args: Args, tokenSecre
   }
   const warnings: string[] = [];
   // Preview-only extras: skipped on confirm to avoid redundant requests.
-  if (args["confirm"] !== true) try {
+  if (!isConfirm(args)) try {
     const existing = await client.request<Record<string, unknown>>("/locations", {
       filter: { organizationId: org, name: String(args["name"]) },
       page: { size: 50, number: 1 },
@@ -363,7 +371,7 @@ export async function createDocumentGuarded(
   if (args["document_folder_id"] === undefined && args["skip_folder_prompt"] !== true) {
     warnings.push("No folder was given: on confirm the user is prompted to pick one (pass document_folder_id, or skip_folder_prompt=true for the organisation root).");
   }
-  if (args["confirm"] !== true) try {
+  if (!isConfirm(args)) try {
     const r = await client.request<Record<string, unknown>>(`/organizations/${org}/relationships/documents`, {
       filter: { name: String(args["name"]) },
       page: { size: 50, number: 1 },
@@ -462,14 +470,41 @@ export async function archiveConfiguration(client: WriteClient, args: Args, arch
 
 const SECTION_TYPES: Record<string, string> = { heading: "Document::Heading", text: "Document::Text" };
 
-function sectionStamp(r: RawResource | undefined): string | null {
-  const u = attrOf(r, "updated-at");
-  if (u) return u;
+// IT Glue rewrites section HTML on save (attribute order, self-closing tags,
+// entities, whitespace), so an exact string compare reported a successful write
+// as "WRITE APPLIED BUT VERIFICATION FAILED". The write is treated as verified
+// when the markup matches exactly or the visible text matches once tags are
+// removed and whitespace is collapsed.
+const ENTITIES: Record<string, string> = { "&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&#x27;": "'" };
+export function sectionText(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&(nbsp|amp|lt|gt|quot|#39|#x27);/g, (m) => ENTITIES[m] ?? m)
+    .replace(/\s+/g, " ")
+    .trim();
+}
+export function sameSectionContent(stored: string, sent: string): boolean {
+  return stored.trim() === sent.trim() || sectionText(stored) === sectionText(sent);
+}
+
+// IT Glue does not move a section's updated-at when its content is PATCHed, so
+// updated-at alone cannot tell a stale preview from a current one: a second
+// confirm with the same arguments would overwrite whatever was written in
+// between. The guard value for a section is therefore a hash of what the write
+// would change (content and kind) together with updated-at, and is returned in
+// the updated_at field as an opaque version stamp. Position is left out so that
+// adding or removing OTHER sections does not invalidate a preview.
+export function sectionStamp(r: RawResource | undefined): string | null {
   if (!r) return null;
   const a = r.attributes ?? {};
-  const h = createHash("sha256").update(JSON.stringify({ c: a["content"] ?? null, t: a["resource-type"] ?? null, p: a["position"] ?? null })).digest("hex");
+  const h = createHash("sha256")
+    .update(JSON.stringify({ u: a["updated-at"] ?? null, c: a["content"] ?? null, t: a["resource-type"] ?? null }))
+    .digest("hex");
   return `sha256:${h.slice(0, 32)}`;
 }
+
+const SECTION_STAMP_NOTE =
+  "For document sections, updated_at is a version stamp (a hash of the section's content and IT Glue's updated-at), because IT Glue does not change a section's updated-at when its content is edited. Pass it back unchanged as expected_updated_at.";
 
 function sectionSnap(doc: RawDoc): Snap {
   const r = res(doc);
@@ -486,7 +521,7 @@ export async function createDocumentSection(client: WriteClient, args: Args, tok
   const content = String(args["content"]);
   let docName: string | null = null;
   const warnings: string[] = [];
-  if (args["confirm"] !== true) try {
+  if (!isConfirm(args)) try {
     docName = attrOf(res(await client.getRaw(`/documents/${docId}`)), "name");
   } catch {
     warnings.push("The parent document could not be read.");
@@ -512,7 +547,7 @@ export async function createDocumentSection(client: WriteClient, args: Args, tok
           const hit = items.find((s) => String(s.id) === id);
           if (!hit) return [`section ${id} not found in the document after the write`];
           const got = attrOf(hit, "content");
-          return got !== null && got.trim() !== content.trim() ? ["content differs after the write"] : [];
+          return got !== null && !sameSectionContent(got, content) ? ["content differs after the write"] : [];
         },
       };
     },
@@ -529,12 +564,12 @@ export async function updateDocumentSection(client: WriteClient, args: Args): Pr
     tool: "update_document_section", args, action: "update", entityType: "document section", id: secId,
     read: async () => sectionSnap(await client.getRaw(path)),
     plan: (b, w) => {
-      w.push("Call publish_document afterwards to make the change visible.");
+      w.push("Call publish_document afterwards to make the change visible.", SECTION_STAMP_NOTE);
       const cur = typeof b.attrs["content"] === "string" ? (b.attrs["content"] as string) : null;
       return { changes: [change("content", cur === null ? null : clip(cur), clip(content))], noop: cur !== null && cur === content };
     },
     write: () => client.patch(path, { data: { type: "document-sections", attributes: { content } } }),
-    verify: (_b, a) => (a === null ? null : String(a.attrs["content"] ?? "").trim() === content.trim() ? [] : ["content differs after the write"]),
+    verify: (_b, a) => (a === null ? null : sameSectionContent(String(a.attrs["content"] ?? ""), content) ? [] : ["content differs after the write"]),
     fields: { document_id: docId },
   });
 }
@@ -548,7 +583,7 @@ export async function deleteDocumentSection(client: WriteClient, args: Args): Pr
     tool: "delete_document_section", args, action: "delete", entityType: "document section", id: secId,
     read: async () => sectionSnap(await client.getRaw(path)),
     plan: (b, w) => {
-      w.push("IRREVERSIBLE: a deleted section cannot be restored.", "Call publish_document afterwards to make the change visible.");
+      w.push("IRREVERSIBLE: a deleted section cannot be restored.", "Call publish_document afterwards to make the change visible.", SECTION_STAMP_NOTE);
       const c = typeof b.attrs["content"] === "string" ? (b.attrs["content"] as string) : "";
       return { changes: [], summary: `Delete ${b.name ?? `section ${secId}`} from document ${docId}: ${clip(c.replace(/\s+/g, " "), 120) || "(empty)"}` };
     },
@@ -575,7 +610,7 @@ export async function createAttachment(
   const b64 = stripPrefix(String(args["content"]));
   const bytes = Math.floor((b64.length * 3) / 4);
   let target: string | null = null;
-  if (args["confirm"] !== true) try {
+  if (!isConfirm(args)) try {
     target = attrOf(res(await client.getRaw(`/${rtype}/${rid}`)), "name");
   } catch {
     /* best effort */

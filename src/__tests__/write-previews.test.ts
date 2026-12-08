@@ -17,6 +17,7 @@ import { createMcpServer } from "../mcp-server.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CARD_TOOLS, CHANGE_CARD_RESOURCE_URI, type ChangeCard } from "../write-card.js";
+import { sectionStamp } from "../guarded-writes.js";
 
 const T0 = "2026-01-01T00:00:00.000Z";
 
@@ -176,6 +177,14 @@ const EXISTING: ExistingCase[] = [
   },
 ];
 
+// Document sections are guarded by a content-hash version stamp, not IT Glue's
+// updated-at (which IT Glue does not move when a section is edited).
+function stampFor(c: ExistingCase): string {
+  return c.readType === "document-sections"
+    ? (sectionStamp({ id: c.readId, type: c.readType, attributes: c.before }) as string)
+    : T0;
+}
+
 function existingRoutes(c: ExistingCase): { routes: Route[]; wrote: () => boolean } {
   let written = false;
   const rel = c.readType === "configurations" ? CONFIG_REL : undefined;
@@ -208,14 +217,14 @@ describe.each(EXISTING)("$tool (existing record, preview by default)", (c) => {
     expect(writes(calls)).toEqual([]);
     expect(out["preview"]).toBe(true);
     expect(out["written"]).toBe(false);
-    expect(out["updated_at"]).toBe(T0);
+    expect(out["updated_at"]).toBe(stampFor(c));
     const card = out._card;
     expect(card.action).toBe(c.action);
     expect(card.entityType).toBe(c.entityType);
     expect(card.tool).toBe(c.tool);
     expect(Array.isArray(card.changes)).toBe(true);
     expect(Array.isArray(card.warnings)).toBe(true);
-    expect(card.confirmArgs).toEqual({ ...c.args, confirm: true, expected_updated_at: T0 });
+    expect(card.confirmArgs).toEqual({ ...c.args, confirm: true, expected_updated_at: stampFor(c) });
     expect("recordName" in card && "recordUrl" in card).toBe(true);
   });
 
@@ -514,5 +523,202 @@ describe("flexible asset tools carry the same card", () => {
     const prev = parse(await client.callTool({ name: "create_flexible_asset", arguments: args }));
     expect(prev._card).toMatchObject({ action: "create", entityType: "flexible asset", recordName: "Fake Vendor", tool: "create_flexible_asset" });
     expect(prev._card.confirmArgs).toEqual({ ...args, confirm: true, preview_token: prev["preview_token"] });
+  });
+});
+
+// ------------------------------------------- confirm flag and section stamp ---
+//
+// A client holding an out-of-date tool schema (no `confirm` declared) sends
+// confirm as the STRING "true". That used to be read as "not confirmed" and
+// answered with another preview. Now "true" confirms (subject to the usual
+// expected_updated_at / preview_token guard) and any other non-boolean value is
+// refused outright. Nothing is ever written without the guard passing.
+
+describe.each(EXISTING)("$tool: confirm flag handling", (c) => {
+  it('confirm "true" (string) with the preview stamp writes and reports written=true', async () => {
+    const calls = install(existingRoutes(c).routes);
+    const client = await connect();
+    const preview = parse(await client.callTool({ name: c.tool, arguments: c.args }));
+    const r = await client.callTool({ name: c.tool, arguments: { ...(preview._card.confirmArgs as Record<string, unknown>), confirm: "true" } });
+    expect(isErr(r)).toBe(false);
+    expect(writes(calls)).toHaveLength(1);
+    expect(parse(r)["written"]).toBe(true);
+  });
+
+  it('confirm "true" (string) without expected_updated_at is refused and writes nothing', async () => {
+    const calls = install(existingRoutes(c).routes);
+    const client = await connect();
+    const r = await client.callTool({ name: c.tool, arguments: { ...c.args, confirm: "true" } });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("expected_updated_at");
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it.each([1, "yes", "TRUE", {}])("confirm=%j is refused and writes nothing", async (bad) => {
+    const calls = install(existingRoutes(c).routes);
+    const client = await connect();
+    const r = await client.callTool({ name: c.tool, arguments: { ...c.args, confirm: bad, expected_updated_at: stampFor(c) } });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("nothing was written");
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it('confirm=false and confirm="false" both preview and write nothing', async () => {
+    const calls = install(existingRoutes(c).routes);
+    const client = await connect();
+    for (const v of [false, "false"]) {
+      const out = parse(await client.callTool({ name: c.tool, arguments: { ...c.args, confirm: v } }));
+      expect(out["written"]).toBe(false);
+    }
+    expect(writes(calls)).toEqual([]);
+  });
+});
+
+describe.each(CREATES)("$tool: confirm flag handling", (c) => {
+  it('confirm "true" (string) with the preview_token creates and reports written=true', async () => {
+    const calls = install(c.routes({ created: false }));
+    const client = await connect();
+    const preview = parse(await client.callTool({ name: c.tool, arguments: c.args }));
+    const r = await client.callTool({ name: c.tool, arguments: { ...(preview._card.confirmArgs as Record<string, unknown>), confirm: "true" } });
+    expect(isErr(r)).toBe(false);
+    expect(writes(calls)).toHaveLength(1);
+    expect(parse(r)["written"]).toBe(true);
+  });
+
+  it("a non-boolean confirm is refused and writes nothing", async () => {
+    const calls = install(c.routes({ created: false }));
+    const client = await connect();
+    const preview = parse(await client.callTool({ name: c.tool, arguments: c.args }));
+    const r = await client.callTool({ name: c.tool, arguments: { ...c.args, confirm: "yes", preview_token: preview["preview_token"] } });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("nothing was written");
+    expect(writes(calls)).toEqual([]);
+  });
+});
+
+describe("flexible asset tools: confirm flag handling", () => {
+  beforeEach(() => {
+    vi.stubEnv("ITGLUE_FA_WRITABLE_TYPE_IDS", "900");
+    vi.stubEnv("ITGLUE_FA_CREATE_ORG_IDS", "1");
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each(["update_flexible_asset", "create_flexible_asset"])("%s refuses a non-boolean confirm before any request", async (tool) => {
+    const calls = install([]);
+    const client = await connect();
+    const args = tool === "update_flexible_asset"
+      ? { id: 700, traits: { notes: "x" }, confirm: "yes", expected_updated_at: T0 }
+      : { organization_id: 1, flexible_asset_type_id: 900, traits: { "vendor-name": "Fake Vendor" }, confirm: "yes", preview_token: "1.ab" };
+    const r = await client.callTool({ name: tool, arguments: args });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("nothing was written");
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("document sections: the guard does not rely on updated-at", () => {
+  // IT Glue leaves a section's updated-at unchanged when its content is edited.
+  const path = /\/documents\/7\/relationships\/sections\/9$/;
+  const section = (content: string) => doc("9", "document-sections", { content, "resource-type": "Document::Text", "updated-at": T0 });
+
+  it("a preview made stale by an edit that left updated-at unchanged is refused", async () => {
+    let current = "<p>old</p>";
+    const calls = install([
+      { method: "GET", re: path, reply: () => ({ body: section(current) }) },
+      { method: "PATCH", re: path, reply: () => ({ body: section(current) }) },
+    ]);
+    const client = await connect();
+    const preview = parse(await client.callTool({ name: "update_document_section", arguments: { document_id: 7, section_id: 9, content: "<p>mine</p>" } }));
+    current = "<p>someone else's edit</p>"; // same updated-at
+    const r = await client.callTool({ name: "update_document_section", arguments: preview._card.confirmArgs as Record<string, unknown> });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("Nothing was written");
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it("a bare updated-at timestamp is not accepted as the section's stamp", async () => {
+    const calls = install([{ method: "GET", re: path, reply: () => ({ body: section("<p>old</p>") }) }]);
+    const client = await connect();
+    const r = await client.callTool({
+      name: "update_document_section",
+      arguments: { document_id: 7, section_id: 9, content: "<p>new</p>", confirm: true, expected_updated_at: T0 },
+    });
+    expect(isErr(r)).toBe(true);
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it("delete_document_section is guarded the same way", async () => {
+    let current = "<p>old</p>";
+    const calls = install([{ method: "GET", re: path, reply: () => ({ body: section(current) }) }]);
+    const client = await connect();
+    const preview = parse(await client.callTool({ name: "delete_document_section", arguments: { document_id: 7, section_id: 9 } }));
+    current = "<p>changed since the preview</p>";
+    const r = await client.callTool({ name: "delete_document_section", arguments: preview._card.confirmArgs as Record<string, unknown> });
+    expect(isErr(r)).toBe(true);
+    expect(writes(calls)).toEqual([]);
+  });
+});
+
+describe("every guarded write tool declares its control arguments", () => {
+  it("confirm (boolean) plus expected_updated_at or preview_token is in the inputSchema", async () => {
+    const client = await connect();
+    const { tools } = await client.listTools();
+    for (const name of CARD_TOOLS) {
+      const t = tools.find((x) => x.name === name);
+      const props = (t?.inputSchema as { properties?: Record<string, { type?: unknown }> }).properties ?? {};
+      expect(props["confirm"]?.type, name).toBe("boolean");
+      const guard = name.startsWith("create_") ? "preview_token" : "expected_updated_at";
+      expect(props[guard]?.type, `${name}.${guard}`).toBe("string");
+    }
+  });
+});
+
+describe.each(CREATES)("$tool: a preview_token creates at most once", (c) => {
+  it("confirming the same preview twice creates once and refuses the second", async () => {
+    const calls = install(c.routes({ created: false }));
+    const client = await connect();
+    const preview = parse(await client.callTool({ name: c.tool, arguments: c.args }));
+    const confirmArgs = preview._card.confirmArgs as Record<string, unknown>;
+    const first = await client.callTool({ name: c.tool, arguments: confirmArgs });
+    expect(isErr(first)).toBe(false);
+    const second = await client.callTool({ name: c.tool, arguments: confirmArgs });
+    expect(isErr(second)).toBe(true);
+    expect(text(second)).toContain("already been used");
+    expect(writes(calls)).toHaveLength(1);
+  });
+});
+
+describe("document section writes verify against IT Glue's rewritten HTML", () => {
+  const path = /\/documents\/7\/relationships\/sections\/9$/;
+  it("a write whose stored markup differs only in formatting is verified, not reported as failed", async () => {
+    let stored = "<p>old</p>";
+    const section = () => doc("9", "document-sections", { content: stored, "resource-type": "Document::Text", "updated-at": T0 });
+    const calls = install([
+      { method: "GET", re: path, reply: () => ({ body: section() }) },
+      { method: "PATCH", re: path, reply: () => { stored = '<p class="x">Tom &amp; Jerry<br/>  ok</p>'; return { body: section() }; } },
+    ]);
+    const client = await connect();
+    const preview = parse(await client.callTool({ name: "update_document_section", arguments: { document_id: 7, section_id: 9, content: "<p>Tom & Jerry<br> ok</p>" } }));
+    const r = await client.callTool({ name: "update_document_section", arguments: preview._card.confirmArgs as Record<string, unknown> });
+    expect(isErr(r)).toBe(false);
+    expect(writes(calls)).toHaveLength(1);
+    const out = parse(r);
+    expect(out["written"]).toBe(true);
+    expect((out["verification"] as { verified: boolean }).verified).toBe(true);
+  });
+
+  it("a write whose stored text really differs is still reported as written but unverified", async () => {
+    let stored = "<p>old</p>";
+    const section = () => doc("9", "document-sections", { content: stored, "resource-type": "Document::Text", "updated-at": T0 });
+    install([
+      { method: "GET", re: path, reply: () => ({ body: section() }) },
+      { method: "PATCH", re: path, reply: () => { stored = "<p>something else</p>"; return { body: section() }; } },
+    ]);
+    const client = await connect();
+    const preview = parse(await client.callTool({ name: "update_document_section", arguments: { document_id: 7, section_id: 9, content: "<p>new</p>" } }));
+    const r = await client.callTool({ name: "update_document_section", arguments: preview._card.confirmArgs as Record<string, unknown> });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("WRITE APPLIED BUT VERIFICATION FAILED");
+    expect(parse(r)["written"]).toBe(true);
   });
 });

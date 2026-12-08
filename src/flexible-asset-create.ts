@@ -24,6 +24,8 @@ import {
   type RawDoc,
   type ToolResult,
 } from "./flexible-asset-update.js";
+import { readConfirm } from "./confirm-flag.js";
+import { consumePreviewToken } from "./token-replay.js";
 import { cardFor, change as cardChange, doneCard } from "./write-card.js";
 
 const NEVER_SET_KINDS = ["Password", "Tag", "Upload"];
@@ -149,7 +151,9 @@ export async function createFlexibleAsset(
   if (!isPlainObject(requested) || Object.keys(requested).length === 0) {
     return fail("traits must be a non-empty object of trait name-key -> value");
   }
-  const confirm = args?.["confirm"] === true;
+  const flag = readConfirm(args);
+  if (flag.error) return fail(flag.error);
+  const confirm = flag.confirm;
   const allowDuplicate = args?.["allow_duplicate"] === true;
   const suppliedToken = typeof args?.["preview_token"] === "string" ? (args["preview_token"] as string) : undefined;
 
@@ -278,6 +282,8 @@ export async function createFlexibleAsset(
       `a record with the same title already exists in this organisation (ids ${dupIds.join(", ")}). Nothing was written; pass allow_duplicate=true (and re-run the preview) to create it anyway.`
     );
   }
+  const replay = consumePreviewToken(String(suppliedToken), nowSeconds, PREVIEW_TOKEN_TTL_SECONDS);
+  if (replay) return fail(replay);
   let createdId: string;
   try {
     const created = await client.post<{ id?: string | number }>("/flexible_assets", {
