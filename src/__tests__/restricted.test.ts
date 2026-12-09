@@ -452,3 +452,53 @@ describe("writes on restricted records are refused before anything is sent", () 
     expect(textOf(r)).toContain("Nothing was written");
   });
 });
+
+describe("id arguments must be positive integers (ITG-019)", () => {
+  const bad = ["5/relationships/sections?", "5/relationships/sections#", "5?x=1", "5#x", "../5", "5.0", "-5", "0", " 5", "5 "];
+
+  it.each(bad)("list_document_sections refuses document_id %j before any request", async (id) => {
+    const calls = install(() => many([]));
+    const c = await connect();
+    const r = await c.callTool({ name: "list_document_sections", arguments: { document_id: id } });
+    expect(isErr(r)).toBe(true);
+    expect(textOf(r)).toContain("positive integer");
+    expect(calls.length).toBe(0);
+  });
+
+  it.each(bad)("list_attachments refuses resource_id %j before any request", async (id) => {
+    const calls = install(() => many([]));
+    const c = await connect();
+    const r = await c.callTool({ name: "list_attachments", arguments: { resource_type: "documents", resource_id: id } });
+    expect(isErr(r)).toBe(true);
+    expect(calls.length).toBe(0);
+  });
+
+  it.each([
+    ["get_document", { organization_id: 1, id: "5/relationships/sections?" }],
+    ["get_password", { id: "6?x" }],
+    ["get_configuration", { id: "7#x" }],
+    ["get_organization", { id: "9/relationships/documents" }],
+    ["search_documents", { organization_id: "1/relationships/documents?" }],
+  ])("%s refuses a non-integer id before any request", async (tool, args) => {
+    const calls = install(() => many([]));
+    const c = await connect();
+    const r = await c.callTool({ name: tool, arguments: args });
+    expect(isErr(r)).toBe(true);
+    expect(textOf(r)).toContain("positive integer");
+    expect(calls.length).toBe(0);
+  });
+
+  it("accepts a digit-string id", async () => {
+    install((m, u) => (/\/passwords\/6/.test(u) ? one("6", "passwords", { name: "Open Login" }) : undefined));
+    const c = await connect();
+    const r = await c.callTool({ name: "get_password", arguments: { id: "6" } });
+    expect(isErr(r)).toBe(false);
+  });
+
+  it("leaves psa_id and rmm_id (query filters) alone", async () => {
+    install(() => many([]));
+    const c = await connect();
+    const r = await c.callTool({ name: "search_configurations", arguments: { organization_id: 1, psa_id: "abc-123", rmm_id: "x/y" } });
+    expect(textOf(r)).not.toContain("positive integer");
+  });
+});
