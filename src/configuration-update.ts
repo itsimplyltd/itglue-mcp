@@ -7,6 +7,7 @@
  * See configuration-sync.ts for the signals used.
  */
 import { fail, type ToolResult } from "./flexible-asset-update.js";
+import { rawDocIsRestricted, RESTRICTED_MESSAGE } from "./restricted.js";
 import { detectConfigSync, readConfigurationRaw, type SyncBlock } from "./configuration-sync.js";
 import { runExisting, snapOf, type Snap, type WriteClient } from "./guarded-writes.js";
 import { change } from "./write-card.js";
@@ -85,6 +86,7 @@ export async function updateConfiguration(
 
   // Raw read with the sync includes; detect before anything else.
   const first = await readConfigurationRaw(client, id);
+  if (rawDocIsRestricted(first.doc)) return fail(RESTRICTED_MESSAGE + " Nothing was written.");
   const sync: SyncBlock = detectConfigSync(first.doc, first.includeUsed);
 
   if (sync.synced !== false) {

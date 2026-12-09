@@ -17,6 +17,7 @@ import { fail, isPlainObject, ok, type RawClient, type RawDoc, type RawResource,
 import { detectConfigSync, readConfigurationRaw } from "./configuration-sync.js";
 import { isConfirm, readConfirm } from "./confirm-flag.js";
 import { consumePreviewToken } from "./token-replay.js";
+import { parentRestrictionRefusal, RESTRICTED_MESSAGE } from "./restricted.js";
 import {
   attrOf,
   cardFor,
@@ -35,6 +36,13 @@ export interface WriteClient extends RawClient {
 type Args = Record<string, unknown>;
 
 const TOKEN_SKEW_SECONDS = 30;
+
+/** Parent restriction check (fails closed) returning this module's ToolResult shape, or null when clear. */
+async function parentGate(client: WriteClient, parentPath: string): Promise<ToolResult | null> {
+  const refusal = await parentRestrictionRefusal(client, parentPath);
+  if (!refusal) return null;
+  return fail(((refusal.content[0] as { text: string }).text).replace(/^Error: /, "") + " Nothing was written.");
+}
 
 // ---------------------------------------------------------------- tokens ---
 
@@ -159,6 +167,7 @@ async function runExisting(spec: ExistingSpec): Promise<ToolResult> {
   }
 
   const before = await spec.read();
+  if (before.attrs["restricted"] === true) return fail(RESTRICTED_MESSAGE + " Nothing was written.");
   const warnings: string[] = [...(before.extraWarnings ?? [])];
   const plan = spec.plan(before, warnings);
   const confirmArgs: Args = { ...stripControl(args), confirm: true, expected_updated_at: before.stamp };
@@ -518,6 +527,8 @@ export async function createDocumentSection(client: WriteClient, args: Args, tok
   if (!docId || !args["section_type"] || !args["content"]) return fail("document_id, section_type, and content are required");
   const apiType = SECTION_TYPES[String(args["section_type"])];
   if (!apiType) return fail("section_type must be 'heading' or 'text'");
+  const sectionParent = await parentGate(client, `/documents/${docId}`);
+  if (sectionParent) return sectionParent;
   const content = String(args["content"]);
   let docName: string | null = null;
   const warnings: string[] = [];
@@ -560,6 +571,8 @@ export async function updateDocumentSection(client: WriteClient, args: Args): Pr
   if (!docId || !secId || !args["content"]) return fail("document_id, section_id, and content are required");
   const content = String(args["content"]);
   const path = `/documents/${docId}/relationships/sections/${secId}`;
+  const updParent = await parentGate(client, `/documents/${docId}`);
+  if (updParent) return updParent;
   return runExisting({
     tool: "update_document_section", args, action: "update", entityType: "document section", id: secId,
     read: async () => sectionSnap(await client.getRaw(path)),
@@ -579,6 +592,8 @@ export async function deleteDocumentSection(client: WriteClient, args: Args): Pr
   const secId = posInt(args["section_id"]);
   if (!docId || !secId) return fail("document_id and section_id are required");
   const path = `/documents/${docId}/relationships/sections/${secId}`;
+  const delParent = await parentGate(client, `/documents/${docId}`);
+  if (delParent) return delParent;
   return runExisting({
     tool: "delete_document_section", args, action: "delete", entityType: "document section", id: secId,
     read: async () => sectionSnap(await client.getRaw(path)),
@@ -607,6 +622,8 @@ export async function createAttachment(
   if (!allowedTypes.includes(rtype)) return fail(`resource_type must be one of ${allowedTypes.join(", ")}`);
   const rid = posInt(args["resource_id"]);
   if (!rid) return fail("resource_id must be a positive integer");
+  const attParent = await parentGate(client, `/${rtype}/${rid}`);
+  if (attParent) return attParent;
   const b64 = stripPrefix(String(args["content"]));
   const bytes = Math.floor((b64.length * 3) / 4);
   let target: string | null = null;
