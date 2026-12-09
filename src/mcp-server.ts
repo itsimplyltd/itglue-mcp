@@ -21,6 +21,7 @@ import { registerPromptHandlers } from "./prompts.js";
 import { registerResourceHandlers } from "./resources.js";
 import { buildDocumentCard, DOCUMENT_CARD_META } from "./card.builder.js";
 import { applyUntrustedContentMarkers } from "./utils/untrusted-content.js";
+import { applyRestrictedFilter, parentRestrictionRefusal, rawDocIsRestricted, restrictedRefusal } from "./restricted.js";
 import { updateFlexibleAsset, type RawDoc, type ToolResult } from "./flexible-asset-update.js";
 import { createFlexibleAsset } from "./flexible-asset-create.js";
 import { getFlexibleAssetTypeFields } from "./flexible-asset-fields.js";
@@ -2279,6 +2280,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           };
         }
         const config = await client.get<Record<string, unknown>>(`/configurations/${args.id}`);
+        if (rawDocIsRestricted(config)) return restrictedRefusal();
         // The normalised psaIntegration / syncActive are unreliable; add the sync block derived from
         // the raw JSON:API document (see configuration-sync.ts).
         const sync = await syncBlockFor(client, String(args.id));
@@ -2604,6 +2606,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const doc = await client.get<Record<string, unknown>>(
           `/organizations/${args.organization_id}/relationships/documents/${args.id}`
         );
+        if (rawDocIsRestricted(doc)) return restrictedRefusal();
         const payload: Record<string, unknown> = { ...doc };
 
         // MCP Apps: attach the normalized card payload the ui:// document
@@ -2817,6 +2820,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             isError: true,
           };
         }
+        // Sections carry no restricted flag of their own: check the parent first.
+        const parentRefusal = await parentRestrictionRefusal(client, `/documents/${args.document_id}`);
+        if (parentRefusal) return parentRefusal;
         const result = await client.request(
           `/documents/${args.document_id}/relationships/sections`,
           {}
@@ -2856,6 +2862,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             isError: true,
           };
         }
+        // Attachments carry no restricted flag of their own: check the parent first.
+        const attParentRefusal = await parentRestrictionRefusal(client, `/${args.resource_type}/${args.resource_id}`);
+        if (attParentRefusal) return attParentRefusal;
         const attachments = await client.get(
           `/${args.resource_type}/${args.resource_id}/relationships/attachments`
         );
@@ -3053,8 +3062,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
   })();
 
-  stampCardTool(request.params.name, result);
-  return applyUntrustedContentMarkers(request.params.name, result);
+  // Restricted-record guard runs first so nothing downstream (card stamping,
+  // untrusted-content wrapping) ever sees a restricted record.
+  const guarded = applyRestrictedFilter(result);
+  stampCardTool(request.params.name, guarded);
+  return applyUntrustedContentMarkers(request.params.name, guarded);
 });
 
   return server;

@@ -59,6 +59,10 @@ function install(routes: Route[]): Call[] {
     const u = decodeURIComponent(String(url));
     calls.push({ method, url: u, body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined });
     const r = routes.find((x) => x.method === method && x.re.test(u));
+    // Parent-restriction lookup (GET /documents/<id>) for section writes: an unrestricted parent unless a test routes it.
+    if (!r && method === "GET" && /\/documents\/\d+$/.test(u)) {
+      return jsonResponse({ data: { id: "7", type: "documents", attributes: { name: "Parent" } } });
+    }
     if (!r) return jsonResponse({ errors: [{ detail: `no route ${method} ${u}` }] }, 500);
     const n = counts.get(r) ?? 0;
     counts.set(r, n + 1);

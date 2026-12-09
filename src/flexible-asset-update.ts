@@ -245,7 +245,12 @@ export async function updateFlexibleAsset(
   }
 
   // 1. Raw read.
-  const before = snapshot(await client.getRaw(`/flexible_assets/${idStr}`, { include: INCLUDE }));
+  const rawBefore = await client.getRaw(`/flexible_assets/${idStr}`, { include: INCLUDE });
+  const rawRes = Array.isArray(rawBefore.data) ? rawBefore.data[0] : rawBefore.data;
+  if (rawRes?.attributes?.["restricted"] === true) {
+    return fail("This record is restricted in IT Glue and cannot be shown or changed through this connector. Nothing was written.");
+  }
+  const before = snapshot(rawBefore);
   if (!before.typeId) return fail("could not determine the record's flexible asset type; nothing written");
 
   // 2. Type gate (empty/unset = refuse everything).

@@ -2701,6 +2701,10 @@ describe("Document section tools (round-trip)", () => {
   describe("list_document_sections", () => {
     it("reads the document's sections relationship", async () => {
       const client = await connectSectionsClient();
+      // Parent restriction lookup comes first.
+      mockFetch.mockResolvedValueOnce(
+        createMockResponse(createJsonApiResponse({ id: "789", type: "documents", attributes: { name: "Parent" } }))
+      );
       mockFetch.mockResolvedValueOnce(
         createMockResponse(
           createJsonApiResponse([
@@ -2718,10 +2722,11 @@ describe("Document section tools (round-trip)", () => {
         arguments: { document_id: 789 },
       });
 
-      expect(requestOf().url).toBe(
+      expect(requestOf(0).url).toBe("https://api.itglue.com/documents/789");
+      expect(requestOf(1).url).toBe(
         "https://api.itglue.com/documents/789/relationships/sections"
       );
-      expect(requestOf().init.method).toBe("GET");
+      expect(requestOf(1).init.method).toBe("GET");
       expect(firstText(result)).toContain("Overview");
     });
 
@@ -2813,6 +2818,9 @@ describe("Document section tools (round-trip)", () => {
     it("GETs the resource's attachments relationship", async () => {
       const client = await connectSectionsClient();
       mockFetch.mockResolvedValueOnce(
+        createMockResponse(createJsonApiResponse({ id: "789", type: "documents", attributes: { name: "Parent" } }))
+      );
+      mockFetch.mockResolvedValueOnce(
         createMockResponse(
           createJsonApiResponse([
             { id: "6001", type: "attachments", attributes: { "file-name": "runbook.pdf" } },
@@ -2825,7 +2833,7 @@ describe("Document section tools (round-trip)", () => {
         arguments: { resource_type: "documents", resource_id: 789 },
       });
 
-      const { url, init } = requestOf();
+      const { url, init } = requestOf(1);
       expect(url).toContain(
         "https://api.itglue.com/documents/789/relationships/attachments"
       );
