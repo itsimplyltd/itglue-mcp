@@ -22,6 +22,7 @@ import { registerResourceHandlers } from "./resources.js";
 import { buildDocumentCard, DOCUMENT_CARD_META } from "./card.builder.js";
 import { applyUntrustedContentMarkers } from "./utils/untrusted-content.js";
 import { applyRestrictedFilter, parentRestrictionRefusal, rawDocIsRestricted, restrictedRefusal } from "./restricted.js";
+import { invalidIdArgument, positiveIntId } from "./id-guard.js";
 import { updateFlexibleAsset, type RawDoc, type ToolResult } from "./flexible-asset-update.js";
 import { createFlexibleAsset } from "./flexible-asset-create.js";
 import { getFlexibleAssetTypeFields } from "./flexible-asset-fields.js";
@@ -2068,6 +2069,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   // touching any individual case.
   const result = await (async (): Promise<CallToolResult> => {
   const { name, arguments: args } = request.params;
+
+  // Ids are interpolated into URL paths: refuse anything but a positive
+  // integer before any handler (or the restricted-record checks) runs.
+  const badId = invalidIdArgument(args as Record<string, unknown> | undefined);
+  if (badId) {
+    return {
+      content: [{ type: "text", text: `Error: ${badId} must be a positive integer.` }],
+      isError: true,
+    };
+  }
+
   const credentials = credentialOverrides
     ? sanitizeCredentials(credentialOverrides)
     : getCredentialsFromEnv();
@@ -2820,11 +2832,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             isError: true,
           };
         }
+        const sectionsDocId = positiveIntId(args.document_id);
+        if (!sectionsDocId) {
+          return { content: [{ type: "text", text: "Error: document_id must be a positive integer." }], isError: true };
+        }
         // Sections carry no restricted flag of their own: check the parent first.
-        const parentRefusal = await parentRestrictionRefusal(client, `/documents/${args.document_id}`);
+        const parentRefusal = await parentRestrictionRefusal(client, `/documents/${sectionsDocId}`);
         if (parentRefusal) return parentRefusal;
         const result = await client.request(
-          `/documents/${args.document_id}/relationships/sections`,
+          `/documents/${sectionsDocId}/relationships/sections`,
           {}
         );
         return {
@@ -2862,11 +2878,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             isError: true,
           };
         }
+        const attResourceId = positiveIntId(args.resource_id);
+        if (!attResourceId) {
+          return { content: [{ type: "text", text: "Error: resource_id must be a positive integer." }], isError: true };
+        }
         // Attachments carry no restricted flag of their own: check the parent first.
-        const attParentRefusal = await parentRestrictionRefusal(client, `/${args.resource_type}/${args.resource_id}`);
+        const attParentRefusal = await parentRestrictionRefusal(client, `/${args.resource_type}/${attResourceId}`);
         if (attParentRefusal) return attParentRefusal;
         const attachments = await client.get(
-          `/${args.resource_type}/${args.resource_id}/relationships/attachments`
+          `/${args.resource_type}/${attResourceId}/relationships/attachments`
         );
         return {
           content: [{ type: "text", text: JSON.stringify(attachments, null, 2) }],
