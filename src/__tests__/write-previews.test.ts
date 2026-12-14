@@ -18,6 +18,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CARD_TOOLS, CHANGE_CARD_RESOURCE_URI, type ChangeCard } from "../write-card.js";
 import { sectionStamp } from "../guarded-writes.js";
+import { unwrapUntrusted } from "./unwrap.js";
 
 const T0 = "2026-01-01T00:00:00.000Z";
 
@@ -79,7 +80,7 @@ const list = (items: Array<{ id: string; type: string; attributes: Record<string
 const writes = (calls: Call[]) => calls.filter((c) => c.method !== "GET");
 
 function text(r: unknown): string {
-  return (r as { content: Array<{ text: string }> }).content[0].text;
+  return unwrapUntrusted((r as { content: Array<{ text: string }> }).content[0].text);
 }
 function isErr(r: unknown): boolean {
   return (r as { isError?: boolean }).isError === true;

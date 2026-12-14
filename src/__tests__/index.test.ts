@@ -38,6 +38,7 @@ import {
 } from "../index.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { unwrapUntrusted } from "./unwrap.js";
 
 // Store original env vars
 const originalEnv = { ...process.env };
@@ -3411,7 +3412,7 @@ describe("Document folder access (API-key-first, round-trip)", () => {
 
       const args = { organization_id: 123, name: "New Doc" };
       const preview = JSON.parse(
-        ((await client.callTool({ name: "create_document", arguments: args })) as { content: Array<{ text: string }> }).content[0].text
+        unwrapUntrusted(((await client.callTool({ name: "create_document", arguments: args })) as { content: Array<{ text: string }> }).content[0].text)
       ) as { preview_token: string };
       const result = await client.callTool({
         name: "create_document",
@@ -3452,7 +3453,7 @@ describe("Document folder access (API-key-first, round-trip)", () => {
 
       const args = { organization_id: 123, name: "New Doc" };
       const preview = JSON.parse(
-        ((await client.callTool({ name: "create_document", arguments: args })) as { content: Array<{ text: string }> }).content[0].text
+        unwrapUntrusted(((await client.callTool({ name: "create_document", arguments: args })) as { content: Array<{ text: string }> }).content[0].text)
       ) as { preview_token: string };
       const result = await client.callTool({
         name: "create_document",

@@ -12,6 +12,7 @@ import { CONFIG_FIELDS, SYNCED_ALLOWED_FIELDS } from "../configuration-update.js
 import type { RawDoc } from "../flexible-asset-update.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { unwrapUntrusted } from "./unwrap.js";
 
 const T0 = "2026-01-01T00:00:00.000Z";
 
@@ -138,7 +139,7 @@ async function connect(): Promise<Client> {
   await client.connect(c);
   return client;
 }
-const text = (r: unknown) => (r as { content: Array<{ text: string }> }).content[0].text;
+const text = (r: unknown) => unwrapUntrusted((r as { content: Array<{ text: string }> }).content[0].text);
 const isErr = (r: unknown) => (r as { isError?: boolean }).isError === true;
 const writes = (c: Call[]) => c.filter((x) => x.method !== "GET");
 
