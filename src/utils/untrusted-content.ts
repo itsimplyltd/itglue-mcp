@@ -74,18 +74,18 @@ const ENV_VAR = "ITGLUE_UNTRUSTED_MARKERS";
  * - `itglue_health_check` — a status message this server constructs itself
  *   (region, a totalCount) from a probe request; nothing from IT Glue's
  *   content flows into it.
- * - Every write/mutation tool (`create_location`, `update_location`,
- *   `create_document`, `create_document_section`, `update_document_section`,
- *   `delete_document_section`, `create_attachment`, `publish_document`,
- *   `archive_document`, `unarchive_document`) — these echo back what the
- *   CURRENT call just supplied (an id, a confirmation, or the attributes the
- *   caller itself passed in). They don't introduce content the calling agent
- *   didn't already have in this same turn, so marking them adds noise
- *   without adding information. The risk they pose is what they let a
- *   compromised agent DO (persist a payload), not what they report back —
- *   and that risk is bounded by tool authorization, not by a text label.
+ *
+ * Write/mutation tools USED to be excluded on the reasoning that they only
+ * echo back what the current call supplied. That does not hold: a guarded
+ * write reads the stored record before and after the change, and its result
+ * can carry text the caller did not send - the record's current name, the
+ * "before" values in a change preview, the section content a delete is about
+ * to remove, the parent document's name, and, when read-back verification
+ * finds a mismatch, the "found" value exactly as IT Glue stored it. All of
+ * that is free text authored by someone else, so the write tools listed in
+ * `WRITE_TOOLS_WITH_STORED_TEXT` are now wrapped too, success and error alike.
  */
-export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set([
+export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set<string>([
   // Document body and structure — the core of the stored-injection risk.
   "get_document",
   "list_document_sections",
@@ -120,6 +120,38 @@ export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set([
   // there is no schema constraining what an org puts in them.
   "search_flexible_assets",
 ]);
+
+/**
+ * Write tools whose results can include stored IT Glue text (current record
+ * names, previous values, read-back "found" values on a verification
+ * mismatch, parent record names). Reviewed one by one:
+ * - update_configuration, update_flexible_asset, create_flexible_asset:
+ *   return a verification read-back of the stored record.
+ * - create_location, update_location, create_document, create_document_section,
+ *   update_document_section, delete_document_section, create_attachment,
+ *   publish_document, archive_document, unarchive_document,
+ *   archive_configuration, unarchive_configuration: preview and result bodies
+ *   include the stored record name and/or previous values, the server's
+ *   response for the created record, and read-back mismatch values.
+ */
+const WRITE_TOOLS_WITH_STORED_TEXT: readonly string[] = [
+  "update_configuration",
+  "update_flexible_asset",
+  "create_flexible_asset",
+  "create_location",
+  "update_location",
+  "create_document",
+  "create_document_section",
+  "update_document_section",
+  "delete_document_section",
+  "create_attachment",
+  "publish_document",
+  "archive_document",
+  "unarchive_document",
+  "archive_configuration",
+  "unarchive_configuration",
+];
+for (const tool of WRITE_TOOLS_WITH_STORED_TEXT) (UNTRUSTED_CONTENT_TOOLS as Set<string>).add(tool);
 
 /** Whether markers should be applied, per `ITGLUE_UNTRUSTED_MARKERS`. Defaults to on. */
 export function untrustedMarkersEnabled(): boolean {
@@ -175,9 +207,10 @@ export function wrapUntrustedPayload(payload: string): string {
 
 /**
  * Apply untrusted-content markers to a tool call result, if (and only if)
- * `toolName` is one of `UNTRUSTED_CONTENT_TOOLS`, markers are enabled, and
- * the result isn't an error (error text is this server's own generated
- * message, not IT Glue content, so there's nothing to label).
+ * `toolName` is one of `UNTRUSTED_CONTENT_TOOLS` and markers are enabled.
+ * Error results from those tools are wrapped as well (`isError` is kept):
+ * an error message can quote stored record text, e.g. a not-found or
+ * validation message, or a read-back mismatch.
  *
  * This is the single point every tool result should be passed through on
  * its way back to the caller — see the wiring in `mcp-server.ts` around the
@@ -187,7 +220,6 @@ export function applyUntrustedContentMarkers(
   toolName: string,
   result: CallToolResult
 ): CallToolResult {
-  if (result.isError) return result;
   if (!UNTRUSTED_CONTENT_TOOLS.has(toolName)) return result;
   if (!untrustedMarkersEnabled()) return result;
   if (!Array.isArray(result.content)) return result;

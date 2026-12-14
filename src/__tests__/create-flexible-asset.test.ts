@@ -10,6 +10,7 @@ vi.stubGlobal("fetch", mockFetch);
 import { createMcpServer } from "../index";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { unwrapUntrusted } from "./unwrap.js";
 
 const TYPE_ID = "900";
 const ORG = "55";
@@ -100,7 +101,7 @@ async function call(args: Record<string, unknown>) {
     isError?: boolean;
     content?: Array<{ text?: string }>;
   };
-  return { error: r.isError === true, text: r.content?.[0]?.text ?? "" };
+  return { error: r.isError === true, text: unwrapUntrusted(r.content?.[0]?.text ?? "") };
 }
 
 const base = (traits: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({

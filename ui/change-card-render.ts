@@ -85,7 +85,10 @@ function safeHttps(url: string | null): string | null {
 }
 
 /** Parse a tool-result text block into a card: plain JSON, or "<label>\n{json}". */
-export function cardFromText(text: string): ChangeCard | null {
+export function cardFromText(raw: string): ChangeCard | null {
+  // Results may be wrapped as <itglue-data>\n...\n</itglue-data> plus a trailing note.
+  const m = /^<itglue-data>\n([\s\S]*)\n<\/itglue-data>(?:\n\n[\s\S]*)?$/.exec(raw);
+  const text = m ? m[1] : raw;
   const tryParse = (t: string): ChangeCard | null => {
     try {
       const card = (JSON.parse(t) as { _card?: ChangeCard })?._card;
