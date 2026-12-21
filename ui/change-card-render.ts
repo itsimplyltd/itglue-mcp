@@ -43,6 +43,7 @@ export const GUARDED_WRITE_TOOLS: readonly string[] = [
   "update_configuration",
   "create_configuration",
   "create_related_items",
+  "create_configuration_interface",
 ];
 
 /**

@@ -1,14 +1,16 @@
 /**
  * update_configuration: preview-first edit of an IT Glue configuration.
  *
- * Off by default (ITGLUE_CONFIG_WRITE_ENABLED). Refuses every field except
- * `notes` on a configuration that is synced (or whose sync status is unknown),
- * because the next Datto RMM / Autotask PSA sync would overwrite the edit.
- * See configuration-sync.ts for the signals used.
+ * Off by default (ITGLUE_CONFIG_WRITE_ENABLED). On a configuration that is synced
+ * (or whose sync status is unknown) only `notes` may be changed, because the next
+ * Datto RMM / Autotask PSA sync would overwrite anything else. The exception is a
+ * record synced ONLY from Autotask PSA: IT Glue leaves a small set of fields
+ * editable there (AUTOTASK_SYNC_EDITABLE_FIELDS) and locks everything else,
+ * notes included. See configuration-sync.ts for the signals used.
  */
 import { fail, type ToolResult } from "./flexible-asset-update.js";
 import { rawDocIsRestricted, RESTRICTED_MESSAGE } from "./restricted.js";
-import { detectConfigSync, readConfigurationRaw, type SyncBlock } from "./configuration-sync.js";
+import { detectConfigSync, isAutotaskOnlySync, readConfigurationRaw, type SyncBlock } from "./configuration-sync.js";
 import { runExisting, snapOf, type Snap, type WriteClient } from "./guarded-writes.js";
 import { change } from "./write-card.js";
 
@@ -48,6 +50,22 @@ export const CONFIG_FIELDS: Record<string, Kind> = {
 
 /** The only field allowed on a synced or unknown-sync configuration. */
 export const SYNCED_ALLOWED_FIELDS = ["notes"];
+
+/**
+ * Fields IT Glue leaves editable on a configuration synced only from Autotask PSA
+ * (taken from IT Glue's own Edit Configuration form). Every other field, including
+ * notes, is owned by the Autotask sync there.
+ */
+export const AUTOTASK_SYNC_EDITABLE_FIELDS: readonly string[] = [
+  "hostname",
+  "primary_ip",
+  "mac_address",
+  "default_gateway",
+  "operating_system_id",
+  "operating_system_notes",
+  "warranty_expires_at",
+  "purchased_at",
+];
 
 const CONTROL_KEYS = ["id", "confirm", "expected_updated_at"];
 export const kebab = (f: string) => f.replace(/_/g, "-");
@@ -89,7 +107,15 @@ export async function updateConfiguration(
   if (rawDocIsRestricted(first.doc)) return fail(RESTRICTED_MESSAGE + " Nothing was written.");
   const sync: SyncBlock = detectConfigSync(first.doc, first.includeUsed);
 
-  if (sync.synced !== false) {
+  const autotaskOnly = isAutotaskOnlySync(sync);
+  if (autotaskOnly) {
+    const blocked = Object.keys(attributes).filter((k) => !AUTOTASK_SYNC_EDITABLE_FIELDS.includes(k));
+    if (blocked.length > 0) {
+      return fail(
+        `cannot change ${blocked.join(", ")}: owned by the Autotask sync on this configuration (synced from Autotask PSA), so the change would be overwritten. Edit ${blocked.length === 1 ? "it" : "them"} in Autotask instead. Editable here: ${AUTOTASK_SYNC_EDITABLE_FIELDS.join(", ")}. Nothing was written. sync=${JSON.stringify(sync)}`
+      );
+    }
+  } else if (sync.synced !== false) {
     const blocked = Object.keys(attributes).filter((k) => !SYNCED_ALLOWED_FIELDS.includes(k));
     if (blocked.length > 0) {
       const why =
@@ -114,7 +140,8 @@ export async function updateConfiguration(
       return toSnap((await readConfigurationRaw(client, id)).doc);
     },
     plan: (before, warnings) => {
-      if (sync.synced === true) warnings.push(`Synced from ${sync.sources.join(", ") || "an integration"}; only notes may be changed here.`);
+      if (autotaskOnly) warnings.push(`Synced only from Autotask PSA; only ${AUTOTASK_SYNC_EDITABLE_FIELDS.join(", ")} may be changed here (everything else, including notes, is owned by the Autotask sync).`);
+      else if (sync.synced === true) warnings.push(`Synced from ${sync.sources.join(", ") || "an integration"}; only notes may be changed here.`);
       else if (sync.synced === "unknown") warnings.push("Sync status unknown; only notes may be changed here.");
       const changes = Object.keys(attributes)
         .map((k) => change(k, before.attrs[kebab(k)], attributes[k]))

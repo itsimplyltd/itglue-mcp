@@ -8,7 +8,7 @@ vi.stubGlobal("fetch", mockFetch);
 
 import { createMcpServer } from "../mcp-server.js";
 import { detectConfigSync } from "../configuration-sync.js";
-import { CONFIG_FIELDS, SYNCED_ALLOWED_FIELDS } from "../configuration-update.js";
+import { AUTOTASK_SYNC_EDITABLE_FIELDS, CONFIG_FIELDS, SYNCED_ALLOWED_FIELDS } from "../configuration-update.js";
 import type { RawDoc } from "../flexible-asset-update.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -163,10 +163,7 @@ describe("update_configuration gate", () => {
 });
 
 describe("update_configuration on a synced record", () => {
-  it.each([
-    ["RMM-synced", RMM_SYNCED, "datto-rmm"],
-    ["PSA-synced", PSA_SYNCED, "autotask"],
-  ])("%s: refuses every field except notes, naming the source", async (_n, doc, source) => {
+  it.each([["RMM-synced", RMM_SYNCED, "datto-rmm"]])("%s: refuses every field except notes, naming the source", async (_n, doc, source) => {
     const { calls } = install(doc);
     const client = await connect();
     const r = await client.callTool({ name: "update_configuration", arguments: { id: 3, hostname: "new-host", notes: "n" } });
@@ -195,6 +192,92 @@ describe("update_configuration on a synced record", () => {
     expect(w).toHaveLength(1);
     expect(w[0].body).toEqual({ data: { type: "configurations", attributes: { notes: "new notes" } } });
     expect(JSON.parse(text(done)).verification.verified).toBe(true);
+  });
+});
+
+const AUTOTASK_PSA_ATTR = configDoc({ attrs: { "psa-integration": "enabled" }, relationships: { "adapters-resources": { data: [] }, "rmm-records": { data: [] } } });
+const AUTOTASK_ONLY_VALUES: Record<string, unknown> = {
+  hostname: "new-host.example.test",
+  primary_ip: "192.0.2.10",
+  mac_address: "00:00:5E:00:53:01",
+  default_gateway: "192.0.2.1",
+  operating_system_id: 12,
+  operating_system_notes: "os note",
+  warranty_expires_at: "2030-01-31",
+  purchased_at: "2025-02-01",
+};
+
+describe("update_configuration on an Autotask-only synced record", () => {
+  it("defines exactly the eight editable fields", () => {
+    expect([...AUTOTASK_SYNC_EDITABLE_FIELDS].sort()).toEqual(Object.keys(AUTOTASK_ONLY_VALUES).sort());
+  });
+
+  it.each([
+    ["adapters-resources linkage", PSA_SYNCED],
+    ["psa-integration enabled", AUTOTASK_PSA_ATTR],
+  ])("allows each of the eight fields (%s) and writes exactly that field", async (_n, doc) => {
+    for (const [field, value] of Object.entries(AUTOTASK_ONLY_VALUES)) {
+      mockFetch.mockReset();
+      const { calls } = install(doc);
+      const client = await connect();
+      const prev = JSON.parse(text(await client.callTool({ name: "update_configuration", arguments: { id: 3, [field]: value } })));
+      expect(prev.preview).toBe(true);
+      expect(prev._card.warnings.join(" ")).toContain("Autotask");
+      const done = await client.callTool({ name: "update_configuration", arguments: prev._card.confirmArgs });
+      expect(isErr(done)).toBe(false);
+      const w = writes(calls);
+      expect(w).toHaveLength(1);
+      expect(w[0].body).toEqual({ data: { type: "configurations", attributes: { [field]: value } } });
+    }
+  });
+
+  it.each([
+    ["notes", { notes: "n" }],
+    ["name", { name: "renamed" }],
+    ["serial_number", { serial_number: "SN-FAKE-1" }],
+    ["location_id", { location_id: 5 }],
+    ["configuration_type_id", { configuration_type_id: 2 }],
+    ["asset_tag", { asset_tag: "AT-1" }],
+  ])("refuses %s, naming it and the Autotask sync", async (field, extra) => {
+    const { calls } = install(PSA_SYNCED);
+    const r = await (await connect()).callTool({ name: "update_configuration", arguments: { id: 3, ...extra } });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain(field);
+    expect(text(r)).toContain("Autotask sync");
+    expect(text(r)).toContain("Edit");
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it("refuses a mixed request as a whole and writes nothing, even on confirm", async () => {
+    const { calls } = install(PSA_SYNCED);
+    const client = await connect();
+    const args = { id: 3, hostname: "ok.example.test", notes: "n", serial_number: "S1" };
+    const r = await client.callTool({ name: "update_configuration", arguments: args });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("notes, serial_number");
+    expect(text(r)).not.toContain("cannot change hostname");
+    const c = await client.callTool({ name: "update_configuration", arguments: { ...args, confirm: true, expected_updated_at: T0 } });
+    expect(isErr(c)).toBe(true);
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it("treats a record with any Datto RMM signal as RMM-synced (notes only)", async () => {
+    const both = configDoc({
+      relationships: { "adapters-resources": { data: [{ id: "910", type: "adapters-resources" }] }, "rmm-records": { data: [{ id: "911", type: "rmm-records" }] } },
+      included: [{ id: "910", type: "adapters-resources", attributes: { "integration-type": "autotask" } }],
+    });
+    const { calls } = install(both);
+    const r = await (await connect()).callTool({ name: "update_configuration", arguments: { id: 3, hostname: "h" } });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("Only notes can be changed");
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it("treats rmm-adapters-resources linkage as an RMM signal too", async () => {
+    install(configDoc({ relationships: { "adapters-resources": { data: [{ id: "910", type: "adapters-resources" }] }, "rmm-adapters-resources": { data: [{ id: "5", type: "rmm-adapters-resources" }] } } }));
+    const r = await (await connect()).callTool({ name: "update_configuration", arguments: { id: 3, hostname: "h" } });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("Only notes can be changed");
   });
 });
 

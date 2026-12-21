@@ -11,8 +11,13 @@
 
 ### Added
 
+- `create_configuration_interface`: preview-by-default creation of a network interface on an existing configuration (`name`, `ip_address`, `mac_address`, `primary`, `notes`; IT Glue documents no port field). Same `ITGLUE_CONFIG_WRITE_ENABLED` switch and `preview_token` flow as `create_configuration`; refuses restricted and archived configurations, normalises the MAC to colon-separated uppercase, warns about an existing interface with the same IP or MAC and about another primary interface, and re-reads to verify. Works on synced configurations.
 - `create_flexible_asset`: preview-by-default creation of a flexible asset. Gated by `ITGLUE_FA_WRITABLE_TYPE_IDS`, requires every required field (a type with a required Tag, Password or Upload field cannot be created), sends unsupplied checkboxes as `false`, flags and refuses duplicate titles in the same organisation unless `allow_duplicate=true`, needs the preview's `preview_token` to confirm, and re-reads the new record to verify every supplied trait.
 - `update_flexible_asset`: preview-by-default update of flexible asset traits. Resends the full trait set (IT Glue PATCH replaces all traits), is gated by `ITGLUE_FA_WRITABLE_TYPE_IDS`, and re-reads to verify the write.
+
+### Changed
+
+- `update_configuration`: a configuration synced ONLY from Autotask PSA (no Datto RMM signal) now allows exactly `hostname`, `primary_ip`, `mac_address`, `default_gateway`, `operating_system_id`, `operating_system_notes`, `warranty_expires_at` and `purchased_at` (the fields IT Glue leaves editable there) and refuses every other field, `notes` included, as owned by the Autotask sync; a mixed request is refused whole. Records with any Datto RMM signal or unknown sync status stay notes-only; unsynced records are unchanged.
 
 ### Security
 

@@ -144,3 +144,29 @@ export async function readConfigurationRaw(
   }
   return { doc: await client.getRaw(`/configurations/${id}`), includeUsed: null };
 }
+
+const RMM_REL_KEYS = ["rmm-records", "rmm_records", "rmm-adapters-resources", "rmm_adapters_resources"];
+const RMM_ATTR_KEYS = ["rmm-integration", "rmm-integration-type"];
+const FOREIGN_SOURCE = /rmm|datto|\b(connectwise|halo|syncro|ninja|atera|kaseya|n-?able)/i;
+
+/**
+ * True only when the record is positively synced from Autotask PSA and nothing else:
+ * a PSA signal (adapters-resources linkage or included resource, or psa-integration enabled),
+ * and NO Datto RMM signal (no rmm-records / rmm-adapters-resources linkage or included
+ * resource, no rmm-integration attribute, no source naming RMM, Datto or another PSA/RMM).
+ * Unknown or indeterminate sync is never Autotask-only.
+ */
+export function isAutotaskOnlySync(sync: SyncBlock): boolean {
+  if (sync.synced !== true) return false;
+  const signals = sync.signals ?? {};
+  const counts = (signals["relationshipCounts"] ?? {}) as Record<string, number | null>;
+  if (RMM_REL_KEYS.some((k) => (counts[k] ?? 0) > 0)) return false;
+  const included = Array.isArray(signals["includedAdapterResources"]) ? (signals["includedAdapterResources"] as string[]) : [];
+  if (included.some((t) => /rmm/i.test(t))) return false;
+  const attrs = (signals["attributes"] ?? {}) as Record<string, unknown>;
+  if (RMM_ATTR_KEYS.some((k) => attrs[k] !== undefined && !falsey(attrs[k]))) return false;
+  if (sync.sources.some((s) => FOREIGN_SOURCE.test(s))) return false;
+  const psaAttr = attrs["psa-integration"] !== undefined && !falsey(attrs["psa-integration"]);
+  const adapters = (counts["adapters-resources"] ?? 0) > 0 || (counts["adapters_resources"] ?? 0) > 0 || included.some((t) => isAdapterType(t));
+  return psaAttr || adapters;
+}
