@@ -7,8 +7,8 @@ const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
 import { createMcpServer } from "../mcp-server.js";
-import { detectConfigSync, isAutotaskOnlySync } from "../configuration-sync.js";
-import { AUTOTASK_SYNC_EDITABLE_FIELDS, CONFIG_FIELDS, SYNCED_ALLOWED_FIELDS } from "../configuration-update.js";
+import { detectConfigSync } from "../configuration-sync.js";
+import { CONFIG_FIELDS, SYNCED_EDITABLE_FIELDS } from "../configuration-update.js";
 import type { RawDoc } from "../flexible-asset-update.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -162,177 +162,111 @@ describe("update_configuration gate", () => {
   });
 });
 
-describe("update_configuration on a synced record", () => {
-  it.each([["RMM-synced", RMM_SYNCED, "datto-rmm"]])("%s: refuses every field except notes, naming the source", async (_n, doc, source) => {
-    const { calls } = install(doc);
-    const client = await connect();
-    const r = await client.callTool({ name: "update_configuration", arguments: { id: 3, hostname: "new-host", notes: "n" } });
-    expect(isErr(r)).toBe(true);
-    expect(text(r)).toContain(source);
-    expect(text(r)).toContain("overwritten");
-    expect(text(r)).toContain("hostname");
-    expect(writes(calls)).toEqual([]);
-  });
-
-  it("allows notes, previews with a sync block and writes only notes on confirm", async () => {
-    const { calls } = install(RMM_SYNCED);
-    const client = await connect();
-    const prev = JSON.parse(text(await client.callTool({ name: "update_configuration", arguments: { id: 3, notes: "new notes" } })));
-    expect(prev.preview).toBe(true);
-    expect(prev.sync.synced).toBe(true);
-    expect(prev.sync.sources).toContain("datto-rmm");
-    expect(prev.sync.signals).toBeDefined();
-    expect(prev._card.warnings.join(" ")).toContain("only notes");
-    expect(prev._card.changes).toEqual([{ field: "notes", label: "notes", before: "old notes", after: "new notes" }]);
-    expect(writes(calls)).toEqual([]);
-
-    const done = await client.callTool({ name: "update_configuration", arguments: prev._card.confirmArgs });
-    expect(isErr(done)).toBe(false);
-    const w = writes(calls);
-    expect(w).toHaveLength(1);
-    expect(w[0].body).toEqual({ data: { type: "configurations", attributes: { notes: "new notes" } } });
-    expect(JSON.parse(text(done)).verification.verified).toBe(true);
-  });
-});
-
-const AUTOTASK_PSA_ATTR = configDoc({ attrs: { "psa-integration": "enabled" }, relationships: { "adapters-resources": { data: [] }, "rmm-records": { data: [] } } });
-const AUTOTASK_ONLY_VALUES: Record<string, unknown> = {
+const SYNCED_CASES: Array<[string, RawDoc]> = [
+  ["RMM-synced", RMM_SYNCED],
+  ["Autotask-only synced", PSA_SYNCED],
+];
+const REFUSED_VALUES: Record<string, unknown> = {
   hostname: "new-host.example.test",
   primary_ip: "192.0.2.10",
   mac_address: "00:00:5E:00:53:01",
-  default_gateway: "192.0.2.1",
-  operating_system_id: 12,
-  operating_system_notes: "os note",
-  warranty_expires_at: "2030-01-31",
-  purchased_at: "2025-02-01",
+  notes: "new notes",
 };
+const UNKNOWN_CASES: Array<[string, RawDoc, boolean]> = [
+  ["include rejected", MANUAL, true],
+  ["adapters-resources relationship absent", configDoc({}), false],
+];
 
-describe("update_configuration on an Autotask-only synced record", () => {
-  it("defines exactly the eight editable fields", () => {
-    expect([...AUTOTASK_SYNC_EDITABLE_FIELDS].sort()).toEqual(Object.keys(AUTOTASK_ONLY_VALUES).sort());
+describe("update_configuration on a synced record (purchased_at only)", () => {
+  it("SYNCED_EDITABLE_FIELDS is exactly purchased_at", () => {
+    expect([...SYNCED_EDITABLE_FIELDS]).toEqual(["purchased_at"]);
   });
 
-  it.each([["adapters-resources linkage", PSA_SYNCED]])("allows each of the eight fields (%s) and writes exactly that field", async (_n, doc) => {
-    for (const [field, value] of Object.entries(AUTOTASK_ONLY_VALUES)) {
-      mockFetch.mockReset();
+  describe.each(SYNCED_CASES)("%s", (_n, doc) => {
+    it.each(Object.keys(REFUSED_VALUES))("refuses %s on its own in the preview and writes nothing", async (field) => {
       const { calls } = install(doc);
       const client = await connect();
-      const prev = JSON.parse(text(await client.callTool({ name: "update_configuration", arguments: { id: 3, [field]: value } })));
+      const r = await client.callTool({ name: "update_configuration", arguments: { id: 3, [field]: REFUSED_VALUES[field] } });
+      expect(isErr(r)).toBe(true);
+      expect(text(r)).toContain(`cannot change ${field}`);
+      expect(text(r)).toContain("accept only purchased_at");
+      expect(text(r)).toContain("Autotask / Datto RMM");
+      expect(writes(calls)).toEqual([]);
+    });
+
+    it("allows purchased_at, previews with a sync block and writes only it on confirm", async () => {
+      const { calls } = install(doc);
+      const client = await connect();
+      const prev = JSON.parse(text(await client.callTool({ name: "update_configuration", arguments: { id: 3, purchased_at: "2025-02-01" } })));
       expect(prev.preview).toBe(true);
-      expect(prev._card.warnings.join(" ")).toContain("Autotask");
+      expect(prev.sync.synced).toBe(true);
+      expect(prev._card.warnings.join(" ")).toContain("accept only purchased_at");
+      expect(writes(calls)).toEqual([]);
       const done = await client.callTool({ name: "update_configuration", arguments: prev._card.confirmArgs });
       expect(isErr(done)).toBe(false);
       const w = writes(calls);
       expect(w).toHaveLength(1);
-      expect(w[0].body).toEqual({ data: { type: "configurations", attributes: { [field]: value } } });
-    }
+      expect(w[0].body).toEqual({ data: { type: "configurations", attributes: { purchased_at: "2025-02-01" } } });
+    });
+
+    it("refuses a mixed request whole, even on confirm", async () => {
+      const { calls } = install(doc);
+      const client = await connect();
+      const args = { id: 3, purchased_at: "2025-02-01", hostname: "h.example.test", notes: "n" };
+      const r = await client.callTool({ name: "update_configuration", arguments: args });
+      expect(isErr(r)).toBe(true);
+      expect(text(r)).toContain("hostname, notes");
+      const c = await client.callTool({ name: "update_configuration", arguments: { ...args, confirm: true, expected_updated_at: T0 } });
+      expect(isErr(c)).toBe(true);
+      expect(writes(calls)).toEqual([]);
+    });
   });
 
-  it.each([
-    ["notes", { notes: "n" }],
-    ["name", { name: "renamed" }],
-    ["serial_number", { serial_number: "SN-FAKE-1" }],
-    ["location_id", { location_id: 5 }],
-    ["configuration_type_id", { configuration_type_id: 2 }],
-    ["asset_tag", { asset_tag: "AT-1" }],
-  ])("refuses %s, naming it and the Autotask sync", async (field, extra) => {
-    const { calls } = install(PSA_SYNCED);
-    const r = await (await connect()).callTool({ name: "update_configuration", arguments: { id: 3, ...extra } });
-    expect(isErr(r)).toBe(true);
-    expect(text(r)).toContain(field);
-    expect(text(r)).toContain("Autotask sync");
-    expect(text(r)).toContain("Edit");
-    expect(writes(calls)).toEqual([]);
-  });
-
-  it("refuses a mixed request as a whole and writes nothing, even on confirm", async () => {
-    const { calls } = install(PSA_SYNCED);
-    const client = await connect();
-    const args = { id: 3, hostname: "ok.example.test", notes: "n", serial_number: "S1" };
-    const r = await client.callTool({ name: "update_configuration", arguments: args });
-    expect(isErr(r)).toBe(true);
-    expect(text(r)).toContain("notes, serial_number");
-    expect(text(r)).not.toContain("cannot change hostname");
-    const c = await client.callTool({ name: "update_configuration", arguments: { ...args, confirm: true, expected_updated_at: T0 } });
-    expect(isErr(c)).toBe(true);
-    expect(writes(calls)).toEqual([]);
-  });
-
-  it("psa-integration alone does not qualify (no adapter linkage): notes only", async () => {
-    install(AUTOTASK_PSA_ATTR);
-    const r = await (await connect()).callTool({ name: "update_configuration", arguments: { id: 3, hostname: "h" } });
-    expect(isErr(r)).toBe(true);
-    expect(text(r)).toContain("Only notes can be changed");
-  });
-
-  it("include rejected (includeUsed null) plus psa-integration enabled: notes only", async () => {
-    install(configDoc({ attrs: { "psa-integration": "enabled" }, relationships: {} }), { failIncludes: true });
-    const r = await (await connect()).callTool({ name: "update_configuration", arguments: { id: 3, hostname: "h" } });
-    expect(isErr(r)).toBe(true);
-    expect(text(r)).toContain("Only notes can be changed");
-  });
-
-  it("isAutotaskOnlySync: missing or null RMM counts, or no include, are not Autotask-only", () => {
-    const base = {
-      synced: true as const,
-      sources: ["Autotask", "enabled"],
-      signals: {
-        includeUsed: "adapters_resources,rmm_records,rmm_adapters_resources",
-        relationshipCounts: { "adapters-resources": 1, "rmm-records": 0, "rmm-adapters-resources": 0 } as Record<string, number | null>,
-        includedAdapterResources: ["adapters-resources"],
-        attributes: { "psa-integration": "enabled", "sync-active": true },
-      },
-    };
-    expect(isAutotaskOnlySync(base)).toBe(true); // live-shaped record
-    const withSignals = (o: Record<string, unknown>) => ({ ...base, signals: { ...base.signals, ...o } });
-    expect(isAutotaskOnlySync(withSignals({ includeUsed: null }))).toBe(false);
-    expect(isAutotaskOnlySync(withSignals({ includeUsed: "" }))).toBe(false);
-    expect(isAutotaskOnlySync(withSignals({ relationshipCounts: { "adapters-resources": 1, "rmm-adapters-resources": 0 } }))).toBe(false);
-    expect(isAutotaskOnlySync(withSignals({ relationshipCounts: { "adapters-resources": 1, "rmm-records": 0 } }))).toBe(false);
-    expect(isAutotaskOnlySync(withSignals({ relationshipCounts: { "adapters-resources": 1, "rmm-records": null, "rmm-adapters-resources": 0 } }))).toBe(false);
-    expect(isAutotaskOnlySync(withSignals({ relationshipCounts: { "adapters-resources": 1 } }))).toBe(false);
-    expect(isAutotaskOnlySync(withSignals({ relationshipCounts: { adapters_resources: 1, rmm_records: 0, rmm_adapters_resources: 0 } }))).toBe(true);
-    expect(isAutotaskOnlySync(withSignals({ relationshipCounts: { "adapters-resources": 0, "rmm-records": 0, "rmm-adapters-resources": 0 }, includedAdapterResources: [] }))).toBe(false);
-  });
-
-  it("treats a record with any Datto RMM signal as RMM-synced (notes only)", async () => {
-    const both = configDoc({
+  it("a Datto RMM signal alongside Autotask still refuses hostname", async () => {
+    install(configDoc({
       relationships: { "adapters-resources": { data: [{ id: "910", type: "adapters-resources" }] }, "rmm-records": { data: [{ id: "911", type: "rmm-records" }] } },
       included: [{ id: "910", type: "adapters-resources", attributes: { "integration-type": "autotask" } }],
-    });
-    const { calls } = install(both);
+    }));
     const r = await (await connect()).callTool({ name: "update_configuration", arguments: { id: 3, hostname: "h" } });
     expect(isErr(r)).toBe(true);
-    expect(text(r)).toContain("Only notes can be changed");
-    expect(writes(calls)).toEqual([]);
+    expect(text(r)).toContain("accept only purchased_at");
   });
 
-  it("treats rmm-adapters-resources linkage as an RMM signal too", async () => {
-    install(configDoc({ relationships: { "adapters-resources": { data: [{ id: "910", type: "adapters-resources" }] }, "rmm-adapters-resources": { data: [{ id: "5", type: "rmm-adapters-resources" }] } } }));
-    const r = await (await connect()).callTool({ name: "update_configuration", arguments: { id: 3, hostname: "h" } });
+  it("surfaces a 422 at confirm cleanly, with error title/detail only", async () => {
+    const { calls } = install(PSA_SYNCED);
+    const client = await connect();
+    const prev = JSON.parse(text(await client.callTool({ name: "update_configuration", arguments: { id: 3, purchased_at: "2025-02-01" } })));
+    const inner = mockFetch.getMockImplementation() as (u: string, i?: RequestInit) => Promise<unknown>;
+    mockFetch.mockImplementation((u: string, i?: RequestInit) => {
+      if ((i?.method ?? "GET") === "PATCH") {
+        const b = { errors: [{ title: "Unprocessable Entity", detail: "Attributes other than archived, purchased_at cannot be updated for a synced resource", source: { secret: "SHOULD-NOT-LEAK" } }] };
+        return Promise.resolve({ ok: false, status: 422, text: () => Promise.resolve(JSON.stringify(b)), json: () => Promise.resolve(b) });
+      }
+      return inner(u, i);
+    });
+    const r = await client.callTool({ name: "update_configuration", arguments: prev._card.confirmArgs });
     expect(isErr(r)).toBe(true);
-    expect(text(r)).toContain("Only notes can be changed");
+    expect(text(r)).toContain("HTTP 422");
+    expect(text(r)).toContain("Unprocessable Entity");
+    expect(text(r)).toContain("cannot be updated for a synced resource");
+    expect(text(r)).toContain("Nothing was written");
+    expect(text(r)).not.toContain("SHOULD-NOT-LEAK");
+    expect(calls.length).toBeGreaterThan(0);
   });
 });
 
-describe("update_configuration on an unknown-sync record", () => {
-  it("refuses everything except notes when the include is rejected (status unknown)", async () => {
-    const { calls } = install(MANUAL, { failIncludes: true });
-    const client = await connect();
-    const r = await client.callTool({ name: "update_configuration", arguments: { id: 3, serial_number: "SN-FAKE-1" } });
-    expect(isErr(r)).toBe(true);
-    expect(text(r)).toContain("could not be determined");
-    expect(writes(calls)).toEqual([]);
-    const ok = JSON.parse(text(await client.callTool({ name: "update_configuration", arguments: { id: 3, notes: "n" } })));
-    expect(ok.sync.synced).toBe("unknown");
-    expect(ok.preview).toBe(true);
-  });
-
-  it("refuses non-notes fields when the response lacks the adapters-resources relationship", async () => {
-    install(configDoc({}));
-    const client = await connect();
-    const r = await client.callTool({ name: "update_configuration", arguments: { id: 3, hostname: "h" } });
-    expect(isErr(r)).toBe(true);
+describe("update_configuration on an unknown-sync record (fail closed)", () => {
+  describe.each(UNKNOWN_CASES)("%s", (_n, doc, failIncludes) => {
+    it.each(["purchased_at", "notes", "hostname"])("refuses %s and writes nothing", async (field) => {
+      const { calls } = install(doc, { failIncludes });
+      const client = await connect();
+      const v = field === "purchased_at" ? "2025-02-01" : "x";
+      const r = await client.callTool({ name: "update_configuration", arguments: { id: 3, [field]: v } });
+      expect(isErr(r)).toBe(true);
+      expect(text(r)).toContain("could not determine whether this configuration is synced");
+      expect(text(r)).toContain("will not write any field");
+      expect(writes(calls)).toEqual([]);
+    });
   });
 });
 
@@ -383,7 +317,7 @@ describe("update_configuration on a definitely-unsynced record", () => {
     for (const banned of ["restricted", "password", "passwords", "attachments", "configuration_interfaces", "archived"]) {
       expect(Object.keys(CONFIG_FIELDS)).not.toContain(banned);
     }
-    expect(SYNCED_ALLOWED_FIELDS).toEqual(["notes"]);
+    expect(SYNCED_EDITABLE_FIELDS).toEqual(["purchased_at"]);
   });
 
   it("validates values before any read", async () => {
