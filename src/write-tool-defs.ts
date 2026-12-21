@@ -59,7 +59,7 @@ export function updateConfigurationTool(): ToolDef {
     name: "update_configuration",
     description:
       "Update fields of an existing IT Glue configuration. " + PREVIEW_EXISTING +
-      `Disabled unless ${CONFIG_WRITE_ENV}=true on the server. Configurations synced from Datto RMM / Autotask PSA are overwritten by the next sync, so the tool checks the raw sync signals (returned as a sync block) and, on a record synced from Datto RMM (or of unknown sync status) refuses every field except notes. A record synced ONLY from Autotask PSA allows just hostname, primary_ip, mac_address, default_gateway, operating_system_id, operating_system_notes, warranty_expires_at and purchased_at (IT Glue locks the rest, notes included, to the Autotask sync; edit those in Autotask). ` +
+      `Disabled unless ${CONFIG_WRITE_ENV}=true on the server. Configurations synced from Datto RMM / Autotask PSA are overwritten by the next sync, so the tool checks the raw sync signals (returned as a sync block). IT Glue's API rejects every field except purchased_at on a synced record, so a synced record accepts ONLY purchased_at (hostname, primary_ip, mac_address, notes and all other fields are refused in the preview; change them in Autotask / Datto RMM). If the sync state cannot be determined the tool refuses every field, purchased_at included. Unsynced records accept all settable fields. ` +
       "Passwords, attachments, interfaces and restricted are never touched.",
     inputSchema: { type: "object", properties, required: ["id"] },
   };
