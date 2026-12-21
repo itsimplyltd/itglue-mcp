@@ -35,6 +35,7 @@ export const CARD_TOOLS = [
   "update_configuration",
   "create_configuration",
   "create_related_items",
+  "create_configuration_interface",
 ] as const;
 
 export type CardAction = "create" | "update" | "archive" | "unarchive" | "publish" | "delete";

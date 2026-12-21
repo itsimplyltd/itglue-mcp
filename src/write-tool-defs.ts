@@ -33,6 +33,7 @@ const KIND: Record<string, "existing" | "create"> = {
   create_location: "create",
   create_configuration: "create",
   create_related_items: "create",
+  create_configuration_interface: "create",
   create_attachment: "create",
   publish_document: "existing",
   archive_document: "existing",
@@ -58,7 +59,7 @@ export function updateConfigurationTool(): ToolDef {
     name: "update_configuration",
     description:
       "Update fields of an existing IT Glue configuration. " + PREVIEW_EXISTING +
-      `Disabled unless ${CONFIG_WRITE_ENV}=true on the server. Configurations synced from Datto RMM / Autotask PSA are overwritten by the next sync, so the tool checks the raw sync signals (returned as a sync block) and, on a synced or unknown-sync record, refuses every field except notes. ` +
+      `Disabled unless ${CONFIG_WRITE_ENV}=true on the server. Configurations synced from Datto RMM / Autotask PSA are overwritten by the next sync, so the tool checks the raw sync signals (returned as a sync block) and, on a record synced from Datto RMM (or of unknown sync status) refuses every field except notes. A record synced ONLY from Autotask PSA allows just hostname, primary_ip, mac_address, default_gateway, operating_system_id, operating_system_notes, warranty_expires_at and purchased_at (IT Glue locks the rest, notes included, to the Autotask sync; edit those in Autotask). ` +
       "Passwords, attachments, interfaces and restricted are never touched.",
     inputSchema: { type: "object", properties, required: ["id"] },
   };

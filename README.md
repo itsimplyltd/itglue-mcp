@@ -100,6 +100,7 @@ If you do need the JWT fallback, provide it in whichever way matches your deploy
 - **archive_configuration** - Archive a configuration (soft delete — hides it from normal views but keeps it recoverable). Reversible with `unarchive_configuration`. Configurations synced from a PSA/RMM integration (`psaIntegration: enabled` / `syncActive: true`) may be restored or updated by the next sync, so tidy up the source system (Autotask / Datto RMM) first
 - **unarchive_configuration** - Restore a previously archived configuration so it appears in normal views again
 - **create_configuration** - Create a configuration (requires `organization_id`, `name`, `configuration_type_id`; other settable fields as for `update_configuration`). Preview-first; off unless `ITGLUE_CONFIG_WRITE_ENABLED=true`; warns about a same-name or same-serial configuration in the organisation
+- **create_configuration_interface** - Add a network interface (name, IPv4/IPv6, MAC, primary, notes) to an existing configuration. Preview-first; off unless `ITGLUE_CONFIG_WRITE_ENABLED=true`; refuses restricted and archived configurations; warns about duplicate IP/MAC and a second primary
 - **create_related_items** - Link a record to 1 to 25 others (configurations, documents, flexible_assets, passwords, contacts, locations, domains). Preview-first; same organisation only; restricted or unreadable records are refused; passwords show id, name and username only
 
 ### Locations (Addresses/Sites)
@@ -163,15 +164,19 @@ How it behaves:
 
 **Breaking change:** every write tool is now PREVIEW BY DEFAULT, as `update_flexible_asset` and `create_flexible_asset` already were. A call without `confirm: true` writes nothing and returns what would change. Callers that relied on an immediate write must now confirm.
 
-- Tools: `create_document`, `publish_document`, `archive_document`, `unarchive_document`, `create_document_section`, `update_document_section`, `delete_document_section`, `create_location`, `update_location`, `create_attachment`, `archive_configuration`, `unarchive_configuration`, plus `update_configuration`, `create_configuration` and `create_related_items`.
+- Tools: `create_document`, `publish_document`, `archive_document`, `unarchive_document`, `create_document_section`, `update_document_section`, `delete_document_section`, `create_location`, `update_location`, `create_attachment`, `archive_configuration`, `unarchive_configuration`, plus `update_configuration`, `create_configuration`, `create_configuration_interface` and `create_related_items`.
 - **Existing records** (update, archive, unarchive, publish, delete): the preview returns `updated_at`; `confirm: true` REQUIRES `expected_updated_at` and is refused if it is missing or stale. (Document sections that report no `updated-at` use a content hash as the version stamp.)
-- **Creates** (`create_document`, `create_document_section`, `create_location`, `create_attachment`, `create_configuration`, `create_related_items`): the preview returns a `preview_token` (HMAC over the arguments, valid 10 minutes, key `ITGLUE_FA_TOKEN_SECRET`); `confirm: true` REQUIRES it. Previews warn about a same-name location or document in the organisation.
+- **Creates** (`create_document`, `create_document_section`, `create_location`, `create_attachment`, `create_configuration`, `create_configuration_interface`, `create_related_items`): the preview returns a `preview_token` (HMAC over the arguments, valid 10 minutes, key `ITGLUE_FA_TOKEN_SECRET`); `confirm: true` REQUIRES it. Previews warn about a same-name location or document in the organisation.
 - After a write the record is re-read and verified where the API allows.
 - **Change card.** All of these tools (and the two flexible asset tools) advertise the MCP Apps card `ui://itglue/change-card.html`. Results carry a normalised `_card` (`action`, `entityType`, `recordName`, `recordUrl`, `changes[]`, `warnings[]`, `confirmArgs`); the card shows a before/after table and a Confirm button that calls the same tool back with `confirmArgs`, then shows the verification result. All IT Glue text is rendered as text, never markup. Hosts without MCP Apps support just see the extra `_card` key in the JSON. Rebuild the card with `npm run build:ui`.
 
 #### create_configuration
 
 Gated by the same `ITGLUE_CONFIG_WRITE_ENABLED` switch as `update_configuration`; there is no organisation allow-list. Unknown keys, `restricted` and sync or PSA/RMM linkage fields are refused. A configuration that a Datto RMM or Autotask sync later manages is then governed by that sync.
+
+#### create_configuration_interface
+
+Adds a network interface to an existing configuration (`configuration_id`; `name`, `ip_address` IPv4 or IPv6, `mac_address` stored colon-separated uppercase, `primary`, `notes`; at least one of name, ip_address, mac_address). `POST /configurations/{id}/relationships/configuration_interfaces`. Gated by `ITGLUE_CONFIG_WRITE_ENABLED`. Restricted and archived configurations are refused; the preview warns about an interface with the same IP or MAC and about another primary interface. Works on synced configurations (interfaces are not covered by the sync field ownership). IT Glue documents no port attribute, so there is none.
 
 #### create_related_items
 
@@ -181,7 +186,7 @@ Not behind the configuration switch. `POST /{resource_type}/{resource_id}/relati
 
 Off unless `ITGLUE_CONFIG_WRITE_ENABLED=true`. Settable: `name`, `hostname`, `primary_ip`, `mac_address`, `default_gateway`, `serial_number`, `asset_tag`, `position`, `installed_by`, `purchased_by`, `notes`, `operating_system_notes`, `warranty_expires_at`, `installed_at`, `purchased_at`, `configuration_status_id`, `contact_id`, `location_id`, `manufacturer_id`, `model_id`, `operating_system_id`, `configuration_type_id`. Passwords, attachments, interfaces and `restricted` are never touched.
 
-**Sync safety.** A configuration synced from Datto RMM or Autotask is overwritten by the next sync. The library-normalised `psaIntegration` / `syncActive` are not reliable, so `get_configuration` and the `update_configuration` preview carry a `sync` block (`synced: true | false | "unknown"`, `sources`, `signals`) derived from the raw JSON:API document (`include=adapters_resources,rmm_records,rmm_adapters_resources`). On a synced or unknown record only `notes` can be changed.
+**Sync safety.** A configuration synced from Datto RMM or Autotask is overwritten by the next sync. The library-normalised `psaIntegration` / `syncActive` are not reliable, so `get_configuration` and the `update_configuration` preview carry a `sync` block (`synced: true | false | "unknown"`, `sources`, `signals`) derived from the raw JSON:API document (`include=adapters_resources,rmm_records,rmm_adapters_resources`). On a record synced from Datto RMM, or of unknown sync status, only `notes` can be changed. On a record synced ONLY from Autotask PSA (no Datto RMM signal) IT Glue locks every field to the sync except `hostname`, `primary_ip`, `mac_address`, `default_gateway`, `operating_system_id`, `operating_system_notes`, `warranty_expires_at` and `purchased_at`; those eight are the only fields allowed, and a request naming any other field (notes included) is refused whole with nothing written.
 
 ### User Metrics
 

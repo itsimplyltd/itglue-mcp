@@ -40,6 +40,7 @@ import {
 } from "./guarded-writes.js";
 import { CONFIG_FIELDS, syncBlockFor, updateConfiguration } from "./configuration-update.js";
 import { ItGlueHttpError, titlesFromBody } from "./http-error.js";
+import { createConfigurationInterface } from "./configuration-interfaces.js";
 import { createConfiguration, createRelatedItems, MAX_RELATED_ITEMS, RELATED_ITEM_TYPE_KEYS } from "./create-config-and-links.js";
 import { decorateWriteTools } from "./write-tool-defs.js";
 import { stampCardTool } from "./write-card.js";
@@ -1389,6 +1390,27 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
         },
       },
       {
+        name: "create_configuration_interface",
+        description:
+          "Add a network interface to an existing IT Glue configuration. Disabled unless ITGLUE_CONFIG_WRITE_ENABLED=true on the server. " +
+          "Requires configuration_id and at least one of name, ip_address or mac_address. ip_address may be IPv4 or IPv6; mac_address is stored colon-separated uppercase. " +
+          "Restricted and archived configurations are refused. Preview warns about an existing interface with the same ip_address or mac_address, and about another primary interface. " +
+          "Works on configurations synced from Datto RMM / Autotask, since interfaces are not part of the sync field ownership.",
+        annotations: { readOnlyHint: false, destructiveHint: false },
+        inputSchema: {
+          type: "object",
+          properties: {
+            configuration_id: { type: ["string", "number"], description: "Configuration ID to add the interface to (positive integer)" },
+            name: { type: "string", description: "Interface name (for example LAN1)" },
+            ip_address: { type: "string", description: "IPv4 or IPv6 address" },
+            mac_address: { type: "string", description: "MAC address (colon, hyphen, dotted or bare hex)" },
+            primary: { type: "boolean", description: "Mark as the primary interface" },
+            notes: { type: "string", description: "Notes" },
+          },
+          required: ["configuration_id"],
+        },
+      },
+      {
         name: "create_related_items",
         description:
           "Link IT Glue records together as related items (1 to 25 links from one source record). Source and destinations must be in the same organization, " +
@@ -2470,6 +2492,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "create_configuration":
         return createConfiguration(client, args as Record<string, unknown> | undefined, process.env.ITGLUE_CONFIG_WRITE_ENABLED, process.env.ITGLUE_FA_TOKEN_SECRET);
+
+      case "create_configuration_interface":
+        return createConfigurationInterface(client, args as Record<string, unknown> | undefined, process.env.ITGLUE_CONFIG_WRITE_ENABLED, process.env.ITGLUE_FA_TOKEN_SECRET);
 
       case "create_related_items":
         return createRelatedItems(client, args as Record<string, unknown> | undefined, process.env.ITGLUE_FA_TOKEN_SECRET);
