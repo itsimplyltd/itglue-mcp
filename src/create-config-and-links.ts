@@ -130,15 +130,29 @@ interface Endpoint {
   doc: RawDoc;
 }
 
+/** IT Glue includes a password value on GET by default; always ask it not to. */
+function readParams(type: string, withRelated: boolean): Record<string, unknown> {
+  return { ...(withRelated ? { include: "related_items" } : {}), ...(type === "passwords" ? { show_password: false } : {}) };
+}
+
+/** Drops any password or OTP secret attribute so nothing secret is held or returned, even if IT Glue ignores the flag. */
+function stripSecrets(doc: RawDoc): void {
+  for (const r of Array.isArray(doc.data) ? doc.data : [doc.data]) {
+    if (!r?.attributes) continue;
+    for (const k of Object.keys(r.attributes)) if (/^(password|otp)([-_]|$)/i.test(k) && !/updated|changed/i.test(k)) delete r.attributes[k];
+  }
+}
+
 /** Reads one record; refuses (returns a string) when unreadable, restricted or without an organisation. Never asks for password values. */
 async function readEndpoint(client: WriteClient, type: string, id: string, withRelated: boolean): Promise<Endpoint | string> {
   const label = `${RELATED_ITEM_TYPES[type]} ${id}`;
   let doc: RawDoc;
   try {
-    doc = await client.getRaw(`/${type}/${id}`, withRelated ? { include: "related_items" } : {});
+    doc = await client.getRaw(`/${type}/${id}`, readParams(type, withRelated));
   } catch {
     return `${label} could not be read, so it cannot be checked for restrictions or organisation.`;
   }
+  if (type === "passwords") stripSecrets(doc);
   if (rawDocIsRestricted(doc)) return `${label} is restricted. ${RESTRICTED_MESSAGE}`;
   const r = res(doc);
   if (!r) return `${label} could not be read.`;
@@ -241,7 +255,7 @@ export async function createRelatedItems(client: WriteClient, args: Args | undef
         id: created?.id !== undefined ? String(created.id) : null,
         fields: { related_item: created },
         verify: async () => {
-          const after = existingLinks(await client.getRaw(`/${rtype}/${rid}`, { include: "related_items" }));
+          const after = existingLinks(await client.getRaw(`/${rtype}/${rid}`, readParams(rtype, true)));
           return items.filter((it) => !after.has(linkKey(it.type, it.id))).map((it) => `link to ${RELATED_ITEM_TYPES[it.type]} ${it.id} not found on the source after the write`);
         },
       };

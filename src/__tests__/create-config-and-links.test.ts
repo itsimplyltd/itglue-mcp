@@ -166,7 +166,29 @@ describe("create_related_items", () => {
     const calls = install(relRoutes());
     const raw = text(await (await connect()).callTool({ name: "create_related_items", arguments: REL }));
     expect(raw).not.toContain("SHOULD-NEVER-APPEAR");
-    expect(calls.some((c) => /show_password/.test(c.url))).toBe(false);
+    const pwGets = calls.filter((c) => c.method === "GET" && /\/passwords\//.test(c.url));
+    expect(pwGets.length).toBeGreaterThan(0);
+    for (const c of pwGets) expect(c.url).toContain("show_password=false");
+  });
+
+  it("never returns a password value in preview or confirm results, as destination or source", async () => {
+    const SECRET = "SHOULD-NEVER-APPEAR";
+    const pw = rec("8", "passwords", { name: "Switch admin", username: "admin", "organization-id": 1, password: SECRET, "otp-secret": SECRET });
+    let linked = false;
+    const calls = install([
+      { method: "GET", re: /\/passwords\/8(\?|$)/, reply: () => ({ body: { ...pw, included: linked ? [{ id: "l1", type: "related-items", attributes: { "destination-id": 4, "destination-type": "Document" } }] : [] } }) },
+      { method: "GET", re: /\/documents\/4(\?|$)/, reply: () => ({ body: rec("4", "documents", { name: "Switch runbook", "organization-id": 1 }) }) },
+      { method: "POST", re: /\/passwords\/8\/relationships\/related_items$/, reply: () => { linked = true; return { status: 201, body: rec("l1", "related-items", {}) }; } },
+    ]);
+    const client = await connect();
+    const args = { resource_type: "passwords", resource_id: 8, items: [{ destination_type: "documents", destination_id: 4 }] };
+    const previewRaw = text(await client.callTool({ name: "create_related_items", arguments: args }));
+    expect(previewRaw).not.toContain(SECRET);
+    const token = JSON.parse(previewRaw)["preview_token"];
+    const done = await client.callTool({ name: "create_related_items", arguments: { ...args, confirm: true, preview_token: token } });
+    expect(isErr(done)).toBe(false);
+    expect(text(done)).not.toContain(SECRET);
+    for (const c of calls.filter((x) => x.method === "GET" && /\/passwords\//.test(x.url))) expect(c.url).toContain("show_password=false");
   });
 
   it("refuses confirm without a token", async () => {
