@@ -420,3 +420,97 @@ describe("create_related_items", () => {
     for (const c of calls.filter((x) => x.method === "GET" && /passwords\/8/.test(x.url))) expect(c.url).toContain("show_password=false");
   });
 });
+
+// ------------------------------------- real read-back shape (resource-type-name) ---
+
+/** A related-items entry as IT Glue returns it on the include and the relationships endpoint. */
+const readLink = (id: string, typeName: string, destId: number) => ({
+  id, type: "related-items",
+  attributes: { "resource-id": destId, "resource-url": `https://example.invalid/${destId}`, "resource-type-name": typeName, notes: null, name: "dest", archived: false },
+});
+const srcBare = () => rec("3", "configurations", { name: "test-switch-01", "organization-id": 1 });
+
+describe("create_related_items read-back in the real IT Glue shape", () => {
+  const confirmed = async (client: Client) => {
+    const preview = parse(await client.callTool({ name: "create_related_items", arguments: REL }));
+    return client.callTool({ name: "create_related_items", arguments: { ...REL, confirm: true, preview_token: preview["preview_token"] } });
+  };
+  const withShow = (reply: Route["reply"]): Route[] => {
+    const routes = relRoutes();
+    routes[0] = { method: "GET", re: /\/configurations\/3(\?|$)/, reply };
+    return routes;
+  };
+
+  it("verifies from included entries that carry resource-type-name", async () => {
+    const routes = relRoutes();
+    const post = routes[3];
+    let linked = false;
+    routes[0] = { method: "GET", re: /\/configurations\/3(\?|$)/, reply: () => ({ body: rec("3", "configurations", { name: "test-switch-01", "organization-id": 1 }, linked ? [readLink("l1", "Password", 8), readLink("l2", "Document", 4)] : []) }) };
+    routes[3] = { ...post, reply: (n) => { linked = true; return post.reply(n); } };
+    install(routes);
+    const r = await confirmed(await connect());
+    expect(isErr(r)).toBe(false);
+    expect(parse(r)["verification"].verified).toBe(true);
+  });
+
+  it("verifies via the relationships endpoint when the show include lists nothing", async () => {
+    const routes = withShow(() => ({ body: srcBare() }));
+    routes.push({ method: "GET", re: /\/configurations\/3\/relationships\/related_items/, reply: () => ({ body: { data: [readLink("l1", "Password", 8), readLink("l2", "Document", 4)] } }) });
+    install(routes);
+    const r = await confirmed(await connect());
+    expect(isErr(r)).toBe(false);
+    expect(parse(r)["verification"].verified).toBe(true);
+  });
+
+  it("warns in the preview when an existing link is listed with resource-type-name", async () => {
+    install(relRoutes({}, [readLink("l9", "Document", 4)]));
+    const out = parse(await (await connect()).callTool({ name: "create_related_items", arguments: REL }));
+    expect((out["warnings"] as string[]).join(" ")).toContain("already exists");
+  });
+
+  it.each(["documents", "Documents", "DOCUMENT", "document"])("matches the type name %s", async (name) => {
+    install(relRoutes({}, [readLink("l9", name, 4)]));
+    const out = parse(await (await connect()).callTool({ name: "create_related_items", arguments: REL }));
+    expect((out["warnings"] as string[]).join(" ")).toContain("already exists");
+  });
+
+  it.each(["flexible_assets", "Flexible Asset", "FlexibleAssets"])("matches the multi-word type name %s", async (name) => {
+    const args = { ...REL, items: [{ destination_type: "flexible_assets", destination_id: 12 }] };
+    const routes = relRoutes({}, [readLink("l9", name, 12)]);
+    routes.push({ method: "GET", re: /\/flexible_assets\/12(\?|$)/, reply: () => ({ body: rec("12", "flexible-assets", { name: "fa", "organization-id": 1 }) }) });
+    install(routes);
+    const out = parse(await (await connect()).callTool({ name: "create_related_items", arguments: args }));
+    expect((out["warnings"] as string[]).join(" ")).toContain("already exists");
+  });
+
+  it("reports only status and titles of failed reads, never the body or detail", async () => {
+    const LEAK = "SECRET-DETAIL-VALUE-xyz";
+    const routes = relRoutes();
+    routes.push({ method: "GET", re: /\/configurations\/3\/relationships\/related_items/, reply: () => ({ status: 500, body: { errors: [{ title: "Internal error", detail: LEAK }], extra: LEAK } }) });
+    // The pre-write reads must succeed; only the re-read after the POST fails.
+    let written = false;
+    routes[0] = { method: "GET", re: /\/configurations\/3(\?|$)/, reply: () => (written ? { status: 404, body: { errors: [{ title: "Record not found", detail: `echo ${LEAK}` }] } } : { body: srcBare() }) };
+    const post = routes[3];
+    routes[3] = { ...post, reply: (n) => { written = true; return post.reply(n); } };
+    install(routes);
+    const r = await confirmed(await connect());
+    expect(isErr(r)).toBe(true);
+    const t = text(r);
+    expect(t).toContain("UNVERIFIED");
+    expect(t).toContain('show: HTTP 404 "Record not found"');
+    expect(t).toContain('relationships endpoint: HTTP 500 "Internal error"');
+    expect(t).not.toContain(LEAK);
+  });
+
+  it("stays UNVERIFIED (error) when nothing can be listed, with a network failure reported without its message", async () => {
+    const routes = withShow(() => ({ body: srcBare() }));
+    install(routes);
+    const base = mockFetch.getMockImplementation()!;
+    mockFetch.mockImplementation((url: string, init?: RequestInit) => (/relationships\/related_items/.test(String(url)) && (init?.method ?? "GET") === "GET" ? Promise.reject(new Error("connect ECONNREFUSED 10.0.0.1")) : base(url, init)));
+    const r = await confirmed(await connect());
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("UNVERIFIED");
+    expect(text(r)).toContain("relationships endpoint: network error");
+    expect(text(r)).not.toContain("ECONNREFUSED");
+  });
+});
