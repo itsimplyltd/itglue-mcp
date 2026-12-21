@@ -45,6 +45,17 @@ export function hasRmmSignal(sync: SyncBlock): boolean {
   return sync.sources.some((s) => RMM_SOURCE.test(s));
 }
 
+/** True only when the full RMM include was used and both RMM relationship counts came back as exactly 0. */
+function rmmAbsenceConfirmed(sync: SyncBlock): boolean {
+  const inc = sync.signals["includeUsed"];
+  if (typeof inc !== "string" || !/rmm_records/.test(inc) || !/rmm_adapters_resources/.test(inc)) return false;
+  const counts = sync.signals["relationshipCounts"];
+  if (!counts || typeof counts !== "object") return false;
+  const c = counts as Record<string, unknown>;
+  const pick = (a: string, b: string) => (c[a] !== undefined ? c[a] : c[b]);
+  return pick("rmm-records", "rmm_records") === 0 && pick("rmm-adapters-resources", "rmm_adapters_resources") === 0;
+}
+
 /** Refusal message for the sync state, or null when interface edits are allowed. */
 export function interfaceSyncRefusal(sync: SyncBlock, what: string): string | null {
   if (sync.synced === "unknown") {
@@ -52,6 +63,9 @@ export function interfaceSyncRefusal(sync: SyncBlock, what: string): string | nu
   }
   if (sync.synced === true && hasRmmSignal(sync)) {
     return `interfaces on RMM-synced configurations are managed by the RMM (${sync.sources.join(", ") || "RMM source"}); change them in the RMM, not here. Nothing was written.`;
+  }
+  if (sync.synced === true && !rmmAbsenceConfirmed(sync)) {
+    return `this tool could not confirm the configuration is not RMM-synced (the RMM relationships were missing or non-zero), so it ${what} nothing. Nothing was written.`;
   }
   return null;
 }

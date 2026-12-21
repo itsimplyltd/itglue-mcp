@@ -55,6 +55,9 @@ interface World {
   stickyDelete?: boolean;
   afterPatch?: Record<string, unknown>;
   listFailsAfterDelete?: boolean;
+  /** reject the full include (400), and optionally any include */
+  rejectFullInclude?: boolean;
+  rejectAnyInclude?: boolean;
 }
 
 function install(w: World = {}): Call[] {
@@ -69,6 +72,7 @@ function install(w: World = {}): Call[] {
       Promise.resolve({ ok: status < 300, status, json: () => Promise.resolve(b), text: () => Promise.resolve(JSON.stringify(b)) });
     if (method === "GET" && /\/configurations\/3(\?|$)/.test(u)) {
       if (w.cfgStatus) return reply({ errors: [{ title: "nope" }] }, w.cfgStatus);
+      if (u.includes("include=") && (w.rejectAnyInclude || (w.rejectFullInclude && u.includes("rmm_records")))) return reply({ errors: [{ title: "bad include" }] }, 400);
       const doc: RawDoc = {
         data: {
           id: "3", type: "configurations",
@@ -440,5 +444,65 @@ describe("delete_configuration_interface", () => {
     expect(text(r)).toContain("HTTP 403");
     expect(text(r)).toContain("Nothing changed");
     expect(text(r)).not.toContain("d".repeat(201));
+  });
+});
+
+// ------------------------------------- include / count confirmation rule ---
+
+const PSA_NO_RMM_KEYS = { "adapters-resources": { data: [{ id: "9", type: "adapters-resources" }] } };
+const PSA_ONE_RMM = { ...PSA_REL, "rmm-records": { data: [{ id: "8", type: "rmm-records" }] } };
+const AT_INCLUDED = [{ id: "9", type: "adapters-resources", attributes: { "integration-type": "autotask" } }];
+
+describe("synced=true is allowed only with the full include and both RMM counts at 0", () => {
+  const FULL = "adapters_resources,rmm_records,rmm_adapters_resources";
+  const mk = (includeUsed: string | null, rel: Record<string, unknown>) =>
+    detectConfigSync({ data: { id: "3", type: "configurations", attributes: { name: "x" }, relationships: rel as never }, included: AT_INCLUDED as never }, includeUsed);
+
+  it("full include, both counts 0, no signal: allowed", () => {
+    expect(interfaceSyncRefusal(mk(FULL, PSA_REL), "will not edit")).toBeNull();
+  });
+  it.each([
+    ["fallback include adapters_resources", "adapters_resources", PSA_REL],
+    ["no include at all", null, PSA_REL],
+    ["counts missing under the full include", FULL, PSA_NO_RMM_KEYS],
+    ["rmm-records count of 1", FULL, PSA_ONE_RMM],
+  ] as Array<[string, string | null, Record<string, unknown>]>)("helper refuses: %s", (_n, inc, rel) => {
+    const s = mk(inc, rel);
+    expect(s.synced).toBe(true);
+    expect(interfaceSyncRefusal(s, "will not edit")).not.toBeNull();
+  });
+  it("the unconfirmed message says nothing was written", () => {
+    const m = interfaceSyncRefusal(mk("adapters_resources", PSA_REL), "will not edit")!;
+    expect(m).toContain("could not confirm");
+    expect(m).toContain("Nothing was written");
+  });
+
+  const cases = [
+    ["fallback include", { rel: PSA_REL, included: AT_INCLUDED, rejectFullInclude: true }],
+    ["no include at all", { rel: PSA_REL, included: AT_INCLUDED, rejectAnyInclude: true }],
+    ["counts missing", { rel: PSA_NO_RMM_KEYS, included: AT_INCLUDED }],
+    ["rmm count of 1", { rel: PSA_ONE_RMM, included: AT_INCLUDED }],
+  ] as Array<[string, World]>;
+
+  it.each(cases)("update refuses: %s", async (_n, w) => {
+    const calls = install(w);
+    const c = await connect();
+    for (const extra of [{}, { confirm: true, expected_updated_at: T0 }]) {
+      expect(isErr(await call(c, "update_configuration_interface", { ...UPD, ...extra }))).toBe(true);
+    }
+    expect(writes(calls)).toEqual([]);
+  });
+  it.each(cases)("delete refuses: %s", async (_n, w) => {
+    const calls = install(w);
+    const c = await connect();
+    expect(isErr(await call(c, "delete_configuration_interface", DEL))).toBe(true);
+    expect(isErr(await call(c, "delete_configuration_interface", { ...DEL, confirm: true, preview_token: "1.".padEnd(66, "a") }))).toBe(true);
+    expect(writes(calls)).toEqual([]);
+  });
+  it("update and delete allow the full include with both counts at 0 and no signal", async () => {
+    install({ rel: PSA_REL, included: AT_INCLUDED });
+    const c = await connect();
+    expect(parse(await call(c, "update_configuration_interface", UPD))["preview"]).toBe(true);
+    expect(parse(await call(c, "delete_configuration_interface", DEL))["preview"]).toBe(true);
   });
 });
