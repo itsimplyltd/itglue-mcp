@@ -14,6 +14,7 @@ import { posInt, res, runCreate, type WriteClient } from "./guarded-writes.js";
 import { isConfirm } from "./confirm-flag.js";
 import { rawDocIsRestricted, RESTRICTED_MESSAGE } from "./restricted.js";
 import { change } from "./write-card.js";
+import { describeReadFailure } from "./http-error.js";
 
 type Args = Record<string, unknown>;
 
@@ -167,7 +168,8 @@ export const RELATED_ITEM_TYPES: Record<string, string> = {
 export const RELATED_ITEM_TYPE_KEYS = Object.keys(RELATED_ITEM_TYPES);
 export const MAX_RELATED_ITEMS = 25;
 
-const normType = (s: unknown) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+/** Case, separator and plural tolerant: "Flexible Asset", "flexible_assets" and "FlexibleAssets" all match. */
+const normType = (s: unknown) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "").replace(/s$/, "");
 
 interface Endpoint {
   type: string; // tool-facing plural key
@@ -222,7 +224,7 @@ function describe(e: Endpoint): string {
 
 /** Reads a link's destination from kebab-case attributes, or camelCase if the client already deserialised them. */
 function linkKeyOf(a: Record<string, unknown>): string | null {
-  const dt = a["destination-type"] ?? a["destinationType"] ?? a["resource-type"] ?? a["resourceType"];
+  const dt = a["destination-type"] ?? a["destinationType"] ?? a["resource-type-name"] ?? a["resourceTypeName"] ?? a["resource-type"] ?? a["resourceType"];
   const di = a["destination-id"] ?? a["destinationId"] ?? a["resource-id"] ?? a["resourceId"];
   return dt !== undefined && dt !== null && di !== undefined && di !== null ? `${normType(dt)}:${String(di)}` : null;
 }
@@ -259,18 +261,22 @@ function existingLinks(doc: RawDoc): Set<string> {
   return out;
 }
 
-/** Lists the source's links: the include first, then the relationships endpoint if a requested link is missing. Null when nothing could be listed. */
-async function listLinks(client: WriteClient, rtype: string, rid: string | number, wanted: string[]): Promise<Set<string> | null> {
+/**
+ * Lists the source's links: the include first, then the relationships endpoint if a requested link is missing.
+ * `failures` collects, per failed read, only the HTTP status and error titles (never a body or detail).
+ * Returns null when nothing could be listed.
+ */
+async function listLinks(client: WriteClient, rtype: string, rid: string | number, wanted: string[], failures: string[] = []): Promise<Set<string> | null> {
   const out = new Set<string>();
   const take = (doc: RawDoc) => {
     if (rtype === "passwords") stripSecrets(doc);
     for (const k of existingLinks(doc)) out.add(k);
   };
-  try { take(await client.getRaw(`/${rtype}/${rid}`, readParams(rtype, true))); } catch { /* try the endpoint below */ }
+  try { take(await client.getRaw(`/${rtype}/${rid}`, readParams(rtype, true))); } catch (e) { failures.push(`show: ${describeReadFailure(e)}`); }
   if (wanted.every((k) => out.has(k))) return out;
   try {
     take(await client.getRaw(`/${rtype}/${rid}/relationships/related_items`, { "page[size]": 1000, ...(rtype === "passwords" ? { show_password: false } : {}) }));
-  } catch { /* keep what we have */ }
+  } catch (e) { failures.push(`relationships endpoint: ${describeReadFailure(e)}`); }
   return out.size > 0 ? out : null;
 }
 
@@ -354,9 +360,10 @@ export async function createRelatedItems(client: WriteClient, args: Args | undef
         fields: { related_items: records, related_item: records[0] },
         verify: async () => {
           const diffs: string[] = [];
-          const after = await listLinks(client, rtype, rid, items.map((it) => linkKey(it.type, it.id)));
+          const failures: string[] = [];
+          const after = await listLinks(client, rtype, rid, items.map((it) => linkKey(it.type, it.id)), failures);
           if (after === null) {
-            diffs.push("UNVERIFIED: the source's related items could not be listed on re-read, so the links could not be confirmed");
+            diffs.push(`UNVERIFIED: the source's related items could not be listed on re-read, so the links could not be confirmed${failures.length ? ` (${failures.join("; ")})` : ""}`);
           } else {
             for (const it of items) if (!after.has(linkKey(it.type, it.id))) diffs.push(`link to ${RELATED_ITEM_TYPES[it.type]} ${it.id} not found on the source after the write`);
           }

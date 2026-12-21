@@ -39,6 +39,7 @@ import {
   updateLocation,
 } from "./guarded-writes.js";
 import { CONFIG_FIELDS, syncBlockFor, updateConfiguration } from "./configuration-update.js";
+import { ItGlueHttpError, titlesFromBody } from "./http-error.js";
 import { createConfiguration, createRelatedItems, MAX_RELATED_ITEMS, RELATED_ITEM_TYPE_KEYS } from "./create-config-and-links.js";
 import { decorateWriteTools } from "./write-tool-defs.js";
 import { stampCardTool } from "./write-card.js";
@@ -406,12 +407,12 @@ export class ITGlueClient {
     });
     if (!response.ok) {
       const errorBody = await response.text();
-      throw new Error(`IT Glue API error (${response.status}): ${errorBody}`);
+      throw new ItGlueHttpError(`IT Glue API error (${response.status}): ${errorBody}`, response.status, titlesFromBody(errorBody));
     }
     const json = (await response.json()) as RawDoc & { errors?: { detail?: string; title?: string }[] };
     if (json.errors && json.errors.length > 0) {
       const errorMessages = json.errors.map((e) => e.detail || e.title).join(", ");
-      throw new Error(`IT Glue API error: ${errorMessages}`);
+      throw new ItGlueHttpError(`IT Glue API error: ${errorMessages}`, response.status, titlesFromBody(json));
     }
     return json as RawDoc;
   }
