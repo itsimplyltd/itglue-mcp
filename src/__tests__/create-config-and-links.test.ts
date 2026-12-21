@@ -146,10 +146,10 @@ describe("create_configuration", () => {
   });
 
   it("keeps the id and warns when an id cannot be found", async () => {
-    install(namedRoutes().filter((r) => !/locations/.test(String(r.re))));
+    install(namedRoutes().filter((r) => !/configuration_types/.test(String(r.re))));
     const out = parse(await (await connect()).callTool({ name: "create_configuration", arguments: NAMED }));
-    expect((out["warnings"] as string[]).join(" ")).toContain("location_id 501 could not be found");
-    expect((out["changes"] as Array<{ field: string; after: string }>).find((r) => r.field === "location_id")?.after).toBe("501");
+    expect((out["warnings"] as string[]).join(" ")).toContain("configuration_type_id 7 could not be found");
+    expect((out["changes"] as Array<{ field: string; after: string }>).find((r) => r.field === "configuration_type_id")?.after).toBe("7");
   });
 
   it("refuses a location in another organisation", async () => {
@@ -159,6 +159,28 @@ describe("create_configuration", () => {
     expect(text(r)).toContain("different organisation");
     expect(text(r)).toContain("Nothing was written");
     expect(writes(calls)).toEqual([]);
+  });
+
+  it.each([
+    ["location_id", "locations", "501"],
+    ["contact_id", "contacts", "601"],
+  ])("fails closed on %s when the lookup throws or the record has no organisation", async (field, path, id) => {
+    const re = new RegExp(`/${path}/${id}$`);
+    for (const reply of [
+      () => ({ status: 500, body: { errors: [{ detail: "boom" }] } }),
+      () => ({ body: rec(id, path, { name: "No Org" }) }),
+    ]) {
+      const base = namedRoutes().filter((r) => !re.test(String(r.re).replace(/\\/g, "")));
+      const calls = install([{ method: "GET", re, reply }, ...base]);
+      const client = await connect();
+      const r = await client.callTool({ name: "create_configuration", arguments: NAMED });
+      expect(isErr(r)).toBe(true);
+      expect(text(r)).toContain(field);
+      expect(text(r)).toContain("Nothing was written");
+      const c = await client.callTool({ name: "create_configuration", arguments: { ...NAMED, confirm: true, preview_token: "x" } });
+      expect(isErr(c)).toBe(true);
+      expect(writes(calls)).toEqual([]);
+    }
   });
 
   it("accepts the preview token on confirm and writes only the raw ids", async () => {

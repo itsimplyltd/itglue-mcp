@@ -65,6 +65,7 @@ export async function createConfiguration(
 
   const warnings: string[] = [];
   const crossOrg: string[] = [];
+  const unchecked: string[] = [];
   if (!isConfirm(a)) {
     const name = String(attributes["name"]).trim().toLowerCase();
     try {
@@ -101,20 +102,23 @@ export async function createConfiguration(
     })(),
     ...Object.entries(ID_LOOKUPS).filter(([k]) => attributes[k] !== undefined).map(async ([k, path]) => {
       const id = String(attributes[k]);
+      const strict = ORG_CHECKED.includes(k);
       try {
         const r = res(await client.getRaw(`/${path}/${id}`));
-        if (!r) { warnings.push(`${k} ${id} could not be found.`); return; }
+        if (!r) { (strict ? unchecked : warnings).push(`${k} ${id} could not be found.`); return; }
         const n = r.attributes?.["name"];
         if (typeof n === "string") names.set(k, n);
-        if (ORG_CHECKED.includes(k)) {
+        if (strict) {
           const o = r.attributes?.["organization-id"];
-          if (o !== undefined && o !== null && String(o) !== String(org)) crossOrg.push(k);
+          if (o === undefined || o === null || String(o) === "") unchecked.push(`${k} ${id} reports no organisation, so it cannot be checked.`);
+          else if (String(o) !== String(org)) crossOrg.push(k);
         }
       } catch {
-        warnings.push(`${k} ${id} could not be found.`);
+        (strict ? unchecked : warnings).push(`${k} ${id} could not be found.`);
       }
     }),
   ]);
+  if (unchecked.length > 0) return fail(`${unchecked.join(" ")} Nothing was written.`);
   if (crossOrg.length > 0) {
     return fail(`${crossOrg.map((k) => `${k} ${String(attributes[k])}`).join(", ")} belongs to a different organisation from organization_id ${org}. Nothing was written.`);
   }
