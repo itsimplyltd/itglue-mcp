@@ -201,6 +201,8 @@ describe("applyUntrustedContentMarkers", () => {
     "create_document_section",
     "update_document_section",
     "delete_document_section",
+    "update_configuration_interface",
+    "delete_configuration_interface",
     "create_attachment",
     "publish_document",
     "archive_document",
