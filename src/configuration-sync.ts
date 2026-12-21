@@ -151,7 +151,8 @@ const FOREIGN_SOURCE = /rmm|datto|\b(connectwise|halo|syncro|ninja|atera|kaseya|
 
 /**
  * True only when the record is positively synced from Autotask PSA and nothing else:
- * a PSA signal (adapters-resources linkage or included resource, or psa-integration enabled),
+ * a successful relationship include, adapters-resources linkage or an included adapter resource
+ * (psa-integration alone does not qualify), both RMM relationship counts present and 0,
  * and NO Datto RMM signal (no rmm-records / rmm-adapters-resources linkage or included
  * resource, no rmm-integration attribute, no source naming RMM, Datto or another PSA/RMM).
  * Unknown or indeterminate sync is never Autotask-only.
@@ -159,14 +160,21 @@ const FOREIGN_SOURCE = /rmm|datto|\b(connectwise|halo|syncro|ninja|atera|kaseya|
 export function isAutotaskOnlySync(sync: SyncBlock): boolean {
   if (sync.synced !== true) return false;
   const signals = sync.signals ?? {};
-  const counts = (signals["relationshipCounts"] ?? {}) as Record<string, number | null>;
+  // The relationship include must have succeeded: without it an absent RMM relationship
+  // says nothing, and a record synced from both RMM and PSA could look Autotask-only.
+  const includeUsed = signals["includeUsed"];
+  if (typeof includeUsed !== "string" || includeUsed === "") return false;
+  const counts = (signals["relationshipCounts"] ?? {}) as Record<string, number | null | undefined>;
+  // Both RMM relationships must be present and empty (kebab-case or underscore key).
+  const rmmCount = (keys: string[]) => keys.map((k) => counts[k]).find((n) => typeof n === "number");
+  if (rmmCount(["rmm-records", "rmm_records"]) !== 0) return false;
+  if (rmmCount(["rmm-adapters-resources", "rmm_adapters_resources"]) !== 0) return false;
   if (RMM_REL_KEYS.some((k) => (counts[k] ?? 0) > 0)) return false;
   const included = Array.isArray(signals["includedAdapterResources"]) ? (signals["includedAdapterResources"] as string[]) : [];
   if (included.some((t) => /rmm/i.test(t))) return false;
   const attrs = (signals["attributes"] ?? {}) as Record<string, unknown>;
   if (RMM_ATTR_KEYS.some((k) => attrs[k] !== undefined && !falsey(attrs[k]))) return false;
   if (sync.sources.some((s) => FOREIGN_SOURCE.test(s))) return false;
-  const psaAttr = attrs["psa-integration"] !== undefined && !falsey(attrs["psa-integration"]);
-  const adapters = (counts["adapters-resources"] ?? 0) > 0 || (counts["adapters_resources"] ?? 0) > 0 || included.some((t) => isAdapterType(t));
-  return psaAttr || adapters;
+  // psa-integration alone is not enough (documented as unreliable): need adapter linkage.
+  return (counts["adapters-resources"] ?? 0) > 0 || (counts["adapters_resources"] ?? 0) > 0 || included.some((t) => isAdapterType(t));
 }

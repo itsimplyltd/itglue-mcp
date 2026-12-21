@@ -7,7 +7,7 @@ const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
 import { createMcpServer } from "../mcp-server.js";
-import { detectConfigSync } from "../configuration-sync.js";
+import { detectConfigSync, isAutotaskOnlySync } from "../configuration-sync.js";
 import { AUTOTASK_SYNC_EDITABLE_FIELDS, CONFIG_FIELDS, SYNCED_ALLOWED_FIELDS } from "../configuration-update.js";
 import type { RawDoc } from "../flexible-asset-update.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -42,7 +42,7 @@ const RMM_SYNCED = configDoc({
   ],
 });
 const PSA_SYNCED = configDoc({
-  relationships: { "adapters-resources": { data: [{ id: "910", type: "adapters-resources" }] } },
+  relationships: { "adapters-resources": { data: [{ id: "910", type: "adapters-resources" }] }, "rmm-records": { data: [] }, "rmm-adapters-resources": { data: [] } },
   included: [{ id: "910", type: "adapters-resources", attributes: { "integration-type": "autotask" } }],
 });
 const MANUAL = configDoc({ relationships: { "adapters-resources": { data: [] }, "rmm-records": { data: [] } } });
@@ -212,10 +212,7 @@ describe("update_configuration on an Autotask-only synced record", () => {
     expect([...AUTOTASK_SYNC_EDITABLE_FIELDS].sort()).toEqual(Object.keys(AUTOTASK_ONLY_VALUES).sort());
   });
 
-  it.each([
-    ["adapters-resources linkage", PSA_SYNCED],
-    ["psa-integration enabled", AUTOTASK_PSA_ATTR],
-  ])("allows each of the eight fields (%s) and writes exactly that field", async (_n, doc) => {
+  it.each([["adapters-resources linkage", PSA_SYNCED]])("allows each of the eight fields (%s) and writes exactly that field", async (_n, doc) => {
     for (const [field, value] of Object.entries(AUTOTASK_ONLY_VALUES)) {
       mockFetch.mockReset();
       const { calls } = install(doc);
@@ -259,6 +256,43 @@ describe("update_configuration on an Autotask-only synced record", () => {
     const c = await client.callTool({ name: "update_configuration", arguments: { ...args, confirm: true, expected_updated_at: T0 } });
     expect(isErr(c)).toBe(true);
     expect(writes(calls)).toEqual([]);
+  });
+
+  it("psa-integration alone does not qualify (no adapter linkage): notes only", async () => {
+    install(AUTOTASK_PSA_ATTR);
+    const r = await (await connect()).callTool({ name: "update_configuration", arguments: { id: 3, hostname: "h" } });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("Only notes can be changed");
+  });
+
+  it("include rejected (includeUsed null) plus psa-integration enabled: notes only", async () => {
+    install(configDoc({ attrs: { "psa-integration": "enabled" }, relationships: {} }), { failIncludes: true });
+    const r = await (await connect()).callTool({ name: "update_configuration", arguments: { id: 3, hostname: "h" } });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("Only notes can be changed");
+  });
+
+  it("isAutotaskOnlySync: missing or null RMM counts, or no include, are not Autotask-only", () => {
+    const base = {
+      synced: true as const,
+      sources: ["Autotask", "enabled"],
+      signals: {
+        includeUsed: "adapters_resources,rmm_records,rmm_adapters_resources",
+        relationshipCounts: { "adapters-resources": 1, "rmm-records": 0, "rmm-adapters-resources": 0 } as Record<string, number | null>,
+        includedAdapterResources: ["adapters-resources"],
+        attributes: { "psa-integration": "enabled", "sync-active": true },
+      },
+    };
+    expect(isAutotaskOnlySync(base)).toBe(true); // live-shaped record
+    const withSignals = (o: Record<string, unknown>) => ({ ...base, signals: { ...base.signals, ...o } });
+    expect(isAutotaskOnlySync(withSignals({ includeUsed: null }))).toBe(false);
+    expect(isAutotaskOnlySync(withSignals({ includeUsed: "" }))).toBe(false);
+    expect(isAutotaskOnlySync(withSignals({ relationshipCounts: { "adapters-resources": 1, "rmm-adapters-resources": 0 } }))).toBe(false);
+    expect(isAutotaskOnlySync(withSignals({ relationshipCounts: { "adapters-resources": 1, "rmm-records": 0 } }))).toBe(false);
+    expect(isAutotaskOnlySync(withSignals({ relationshipCounts: { "adapters-resources": 1, "rmm-records": null, "rmm-adapters-resources": 0 } }))).toBe(false);
+    expect(isAutotaskOnlySync(withSignals({ relationshipCounts: { "adapters-resources": 1 } }))).toBe(false);
+    expect(isAutotaskOnlySync(withSignals({ relationshipCounts: { adapters_resources: 1, rmm_records: 0, rmm_adapters_resources: 0 } }))).toBe(true);
+    expect(isAutotaskOnlySync(withSignals({ relationshipCounts: { "adapters-resources": 0, "rmm-records": 0, "rmm-adapters-resources": 0 }, includedAdapterResources: [] }))).toBe(false);
   });
 
   it("treats a record with any Datto RMM signal as RMM-synced (notes only)", async () => {
