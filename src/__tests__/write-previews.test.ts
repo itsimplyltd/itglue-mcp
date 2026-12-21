@@ -672,7 +672,7 @@ describe("every guarded write tool declares its control arguments", () => {
       const t = tools.find((x) => x.name === name);
       const props = (t?.inputSchema as { properties?: Record<string, { type?: unknown }> }).properties ?? {};
       expect(props["confirm"]?.type, name).toBe("boolean");
-      const guard = name.startsWith("create_") ? "preview_token" : "expected_updated_at";
+      const guard = name.startsWith("create_") || name === "delete_configuration_interface" ? "preview_token" : "expected_updated_at";
       expect(props[guard]?.type, `${name}.${guard}`).toBe("string");
     }
   });

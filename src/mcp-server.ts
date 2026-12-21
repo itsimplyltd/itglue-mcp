@@ -41,6 +41,7 @@ import {
 import { CONFIG_FIELDS, syncBlockFor, updateConfiguration } from "./configuration-update.js";
 import { ItGlueHttpError, titlesFromBody } from "./http-error.js";
 import { createConfigurationInterface } from "./configuration-interfaces.js";
+import { deleteConfigurationInterface, updateConfigurationInterface } from "./configuration-interface-edit.js";
 import { createConfiguration, createRelatedItems, MAX_RELATED_ITEMS, RELATED_ITEM_TYPE_KEYS } from "./create-config-and-links.js";
 import { decorateWriteTools } from "./write-tool-defs.js";
 import { stampCardTool } from "./write-card.js";
@@ -1411,6 +1412,47 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
         },
       },
       {
+        name: "update_configuration_interface",
+        description:
+          "Change fields of an existing network interface on an IT Glue configuration. Disabled unless ITGLUE_CONFIG_WRITE_ENABLED=true on the server. " +
+          "Requires configuration_id, interface_id and at least one of name, ip_address, mac_address, primary, notes. The interface must belong to that configuration. " +
+          "Restricted and archived configurations are refused. Configurations synced from Datto RMM are refused (the RMM owns their interfaces), as is any configuration whose sync state cannot be determined; unsynced and Autotask-only configurations are allowed. " +
+          "The preview shows before and after for changed fields only and warns about a duplicate IP or MAC and about another primary interface.",
+        annotations: { readOnlyHint: false, destructiveHint: false },
+        inputSchema: {
+          type: "object",
+          properties: {
+            configuration_id: { type: ["string", "number"], description: "Configuration ID (positive integer)" },
+            interface_id: { type: ["string", "number"], description: "Interface ID (positive integer); must belong to configuration_id" },
+            name: { type: "string", description: "Interface name" },
+            ip_address: { type: "string", description: "IPv4 or IPv6 address" },
+            mac_address: { type: "string", description: "MAC address (colon, hyphen, dotted or bare hex)" },
+            primary: { type: "boolean", description: "Mark as the primary interface" },
+            notes: { type: "string", description: "Notes" },
+          },
+          required: ["configuration_id", "interface_id"],
+        },
+      },
+      {
+        name: "delete_configuration_interface",
+        description:
+          "DESTRUCTIVE, IRREVERSIBLE (IT Glue has no undo). Deletes a network interface from an IT Glue configuration. Disabled unless ITGLUE_CONFIG_WRITE_ENABLED=true on the server. " +
+          "PREVIEW BY DEFAULT: shows every current value of the interface (what will be lost) and returns a preview_token bound to the configuration, the interface and its updated_at (valid 10 minutes, single use); writes nothing. " +
+          "To delete, call again with the same configuration_id and interface_id plus confirm=true AND preview_token. Refused if the interface changed since the preview. The interface list is re-read to verify it is gone. " +
+          "Same refusals as update_configuration_interface (wrong configuration, restricted, archived, RMM-synced, unknown sync state). Confirm with the user before invoking.",
+        annotations: { title: "Delete configuration interface (irreversible)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+        inputSchema: {
+          type: "object",
+          properties: {
+            configuration_id: { type: ["string", "number"], description: "Configuration ID (positive integer)" },
+            interface_id: { type: ["string", "number"], description: "Interface ID (positive integer); must belong to configuration_id" },
+            confirm: { type: "boolean", description: "Set true to actually delete; requires preview_token. Default false returns a preview only." },
+            preview_token: { type: "string", description: "Required with confirm=true: the preview_token from the preview (valid 10 minutes, single use)." },
+          },
+          required: ["configuration_id", "interface_id"],
+        },
+      },
+      {
         name: "create_related_items",
         description:
           "Link IT Glue records together as related items (1 to 25 links from one source record). Source and destinations must be in the same organization, " +
@@ -2495,6 +2537,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "create_configuration_interface":
         return createConfigurationInterface(client, args as Record<string, unknown> | undefined, process.env.ITGLUE_CONFIG_WRITE_ENABLED, process.env.ITGLUE_FA_TOKEN_SECRET);
+
+      case "update_configuration_interface":
+        return updateConfigurationInterface(client, args as Record<string, unknown> | undefined, process.env.ITGLUE_CONFIG_WRITE_ENABLED);
+
+      case "delete_configuration_interface":
+        return deleteConfigurationInterface(client, args as Record<string, unknown> | undefined, process.env.ITGLUE_CONFIG_WRITE_ENABLED, process.env.ITGLUE_FA_TOKEN_SECRET);
 
       case "create_related_items":
         return createRelatedItems(client, args as Record<string, unknown> | undefined, process.env.ITGLUE_FA_TOKEN_SECRET);

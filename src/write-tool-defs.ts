@@ -34,6 +34,7 @@ const KIND: Record<string, "existing" | "create"> = {
   create_configuration: "create",
   create_related_items: "create",
   create_configuration_interface: "create",
+  update_configuration_interface: "existing",
   create_attachment: "create",
   publish_document: "existing",
   archive_document: "existing",

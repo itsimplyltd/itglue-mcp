@@ -138,6 +138,8 @@ const WRITE_TOOLS_WITH_STORED_TEXT: readonly string[] = [
   "create_configuration",
   "create_related_items",
   "create_configuration_interface",
+  "update_configuration_interface",
+  "delete_configuration_interface",
   "update_configuration",
   "update_flexible_asset",
   "create_flexible_asset",

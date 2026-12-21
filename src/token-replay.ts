@@ -23,10 +23,10 @@ function prune(nowSeconds: number): void {
  * checked and immediately before the write, so a double click cannot slip a
  * second write in between.
  */
-export function consumePreviewToken(token: string, nowSeconds: number, ttlSeconds: number): string | null {
+export function consumePreviewToken(token: string, nowSeconds: number, ttlSeconds: number, action = "create a record"): string | null {
   prune(nowSeconds);
   if (used.has(token)) {
-    return "this preview_token has already been used to create a record; run the preview again to create another. Nothing was written";
+    return `this preview_token has already been used to ${action}; run the preview again. Nothing was written`;
   }
   used.set(token, nowSeconds + ttlSeconds + 60);
   return null;

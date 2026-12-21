@@ -36,9 +36,9 @@ export function normaliseMac(v: unknown): string | null {
   return hex.match(/.{2}/g)!.join(":");
 }
 
-const normIp = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "");
-const normMacLoose = (v: unknown) => normaliseMac(v) ?? (typeof v === "string" ? v.trim().toUpperCase() : "");
-const isTrue = (v: unknown) => v === true || v === "true" || v === 1;
+export const normIp = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "");
+export const normMacLoose = (v: unknown) => normaliseMac(v) ?? (typeof v === "string" ? v.trim().toUpperCase() : "");
+export const isTrue = (v: unknown) => v === true || v === "true" || v === 1;
 
 export async function createConfigurationInterface(
   client: WriteClient,
