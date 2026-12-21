@@ -30,6 +30,8 @@ import {
 
 export interface WriteClient extends RawClient {
   delete(path: string): Promise<void>;
+  /** POST returning every record in the response (post returns only the first). */
+  postAll?<T>(path: string, body: Record<string, unknown>): Promise<T[]>;
   request<T>(path: string, params?: Record<string, unknown>): Promise<{ data: T[]; meta: unknown }>;
 }
 
