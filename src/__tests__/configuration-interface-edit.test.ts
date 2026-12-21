@@ -312,6 +312,20 @@ describe("update_configuration_interface", () => {
 
 // --------------------------------------------------------------- delete ---
 
+describe("update_configuration_interface: record name in the result", () => {
+  it("reports the new name after a rename", async () => {
+    install();
+    const c = await connect();
+    const args = { configuration_id: 3, interface_id: 1, name: "renamed" };
+    const p = parse(await call(c, "update_configuration_interface", args));
+    expect(p["record"]).toBe("eth1");
+    const r = parse(await call(c, "update_configuration_interface", { ...args, confirm: true, expected_updated_at: p["updated_at"] }));
+    expect(r["verification"].verified).toBe(true);
+    expect(r["record"]).toBe("renamed");
+    expect(r["_card"].recordName).toBe("renamed");
+  });
+});
+
 describe("delete_configuration_interface", () => {
   it("is listed with the documented arguments and marked destructive", async () => {
     const t = (await (await connect()).listTools()).tools.find((x) => x.name === "delete_configuration_interface")!;
@@ -409,7 +423,7 @@ describe("delete_configuration_interface", () => {
     expect(writes(calls)).toEqual([]);
   });
 
-  it("deletes with a valid token, re-lists to verify it is gone, and the token is single use", async () => {
+  it("deletes with a valid token, re-lists to verify it is gone, and a repeat sends no second DELETE", async () => {
     const calls = install();
     const c = await connect();
     const p = parse(await call(c, "delete_configuration_interface", DEL));
@@ -423,6 +437,21 @@ describe("delete_configuration_interface", () => {
     expect(w[0].url).toMatch(/\/configurations\/3\/relationships\/configuration_interfaces\/1$/);
     const again = await call(c, "delete_configuration_interface", args);
     expect(isErr(again)).toBe(true);
+    expect(writes(calls)).toHaveLength(1);
+  });
+
+  it("refuses a token that was already used, even while the interface still exists", async () => {
+    // stickyDelete keeps the interface listed and unchanged, so the ownership check and the
+    // token's HMAC both still pass: only the single-use check can refuse the repeat.
+    const calls = install({ stickyDelete: true });
+    const c = await connect();
+    const p = parse(await call(c, "delete_configuration_interface", DEL));
+    const args = { ...DEL, confirm: true, preview_token: p["preview_token"] };
+    await call(c, "delete_configuration_interface", args);
+    expect(writes(calls)).toHaveLength(1);
+    const again = await call(c, "delete_configuration_interface", args);
+    expect(isErr(again)).toBe(true);
+    expect(text(again)).toContain("already been used to delete an interface");
     expect(writes(calls)).toHaveLength(1);
   });
 
