@@ -88,11 +88,11 @@ function checkToken(key: Buffer, tool: string, args: Args, now: number): string 
 
 // --------------------------------------------------------------- helpers ---
 
-function res(doc: RawDoc): RawResource | undefined {
+export function res(doc: RawDoc): RawResource | undefined {
   return Array.isArray(doc.data) ? doc.data[0] : doc.data;
 }
 
-function posInt(v: unknown): string | null {
+export function posInt(v: unknown): string | null {
   const s = String(v ?? "");
   return /^[1-9]\d*$/.test(s) ? s : null;
 }
@@ -224,7 +224,7 @@ export type { ExistingSpec };
 
 // ------------------------------------------------------------ create flow ---
 
-interface CreateSpec {
+export interface CreateSpec {
   tool: string;
   args: Args;
   entityType: string;
@@ -240,7 +240,7 @@ interface CreateSpec {
   >;
 }
 
-async function runCreate(spec: CreateSpec): Promise<ToolResult> {
+export async function runCreate(spec: CreateSpec): Promise<ToolResult> {
   const flag = readConfirm(spec.args);
   if (flag.error) return fail(flag.error);
   const confirm = flag.confirm;

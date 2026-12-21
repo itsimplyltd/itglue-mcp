@@ -38,7 +38,8 @@ import {
   updateDocumentSection,
   updateLocation,
 } from "./guarded-writes.js";
-import { syncBlockFor, updateConfiguration } from "./configuration-update.js";
+import { CONFIG_FIELDS, syncBlockFor, updateConfiguration } from "./configuration-update.js";
+import { createConfiguration, createRelatedItems, MAX_RELATED_ITEMS, RELATED_ITEM_TYPE_KEYS } from "./create-config-and-links.js";
 import { decorateWriteTools } from "./write-tool-defs.js";
 import { stampCardTool } from "./write-card.js";
 
@@ -1338,6 +1339,60 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
         },
       },
       {
+        name: "create_configuration",
+        description:
+          "Create a new configuration (device/asset) in an IT Glue organization. Disabled unless ITGLUE_CONFIG_WRITE_ENABLED=true on the server. " +
+          "Requires organization_id, name and configuration_type_id. Preview warns about a same-name or same-serial configuration in the organization. " +
+          "Sync and PSA/RMM linkage fields and restricted cannot be set; a record later synced from Datto RMM / Autotask is managed by that sync.",
+        annotations: { readOnlyHint: false, destructiveHint: false },
+        inputSchema: {
+          type: "object",
+          properties: {
+            organization_id: { type: "number", description: "Organization ID to create the configuration in" },
+            ...Object.fromEntries(
+              Object.entries(CONFIG_FIELDS).map(([k, kind]) => [
+                k,
+                kind === "id"
+                  ? { type: "number", description: `${k} (positive integer id)` }
+                  : { type: "string", description: kind === "date" ? `${k} (YYYY-MM-DD)` : k },
+              ])
+            ),
+          },
+          required: ["organization_id", "name", "configuration_type_id"],
+        },
+      },
+      {
+        name: "create_related_items",
+        description:
+          "Link IT Glue records together as related items (1 to 25 links from one source record). Source and destinations must be in the same organization, " +
+          "must be readable and not restricted, and are limited to configurations, documents, flexible_assets, passwords, contacts, locations and domains. " +
+          "For passwords only the id, name and username are shown; a password value is never read.",
+        annotations: { readOnlyHint: false, destructiveHint: false },
+        inputSchema: {
+          type: "object",
+          properties: {
+            resource_type: { type: "string", enum: RELATED_ITEM_TYPE_KEYS, description: "Source record type" },
+            resource_id: { type: ["string", "number"], description: "Source record ID (positive integer)" },
+            items: {
+              type: "array",
+              minItems: 1,
+              maxItems: MAX_RELATED_ITEMS,
+              description: "Links to create from the source record",
+              items: {
+                type: "object",
+                properties: {
+                  destination_type: { type: "string", enum: RELATED_ITEM_TYPE_KEYS, description: "Destination record type" },
+                  destination_id: { type: ["string", "number"], description: "Destination record ID (positive integer)" },
+                  notes: { type: "string", description: "Optional note on the link" },
+                },
+                required: ["destination_type", "destination_id"],
+              },
+            },
+          },
+          required: ["resource_type", "resource_id", "items"],
+        },
+      },
+      {
         name: "create_location",
         description:
           "Create a new location (physical address/site) for an organization in IT Glue. " +
@@ -2385,6 +2440,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           ],
         };
       }
+
+      case "create_configuration":
+        return createConfiguration(client, args as Record<string, unknown> | undefined, process.env.ITGLUE_CONFIG_WRITE_ENABLED, process.env.ITGLUE_FA_TOKEN_SECRET);
+
+      case "create_related_items":
+        return createRelatedItems(client, args as Record<string, unknown> | undefined, process.env.ITGLUE_FA_TOKEN_SECRET);
 
       case "create_location":
         return createLocation(client, (args ?? {}) as Record<string, unknown>, process.env.ITGLUE_FA_TOKEN_SECRET);

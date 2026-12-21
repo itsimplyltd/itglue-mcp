@@ -135,6 +135,8 @@ export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set<string>([
  *   response for the created record, and read-back mismatch values.
  */
 const WRITE_TOOLS_WITH_STORED_TEXT: readonly string[] = [
+  "create_configuration",
+  "create_related_items",
   "update_configuration",
   "update_flexible_asset",
   "create_flexible_asset",

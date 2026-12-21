@@ -18,7 +18,7 @@ export function configWriteEnabled(value: string | undefined): boolean {
   return /^(1|true|yes|on)$/i.test((value ?? "").trim());
 }
 
-type Kind = "string" | "date" | "id";
+export type Kind = "string" | "date" | "id";
 
 /** Settable fields (v1) and their value kind. Passwords, attachments, interfaces and `restricted` are deliberately absent. */
 export const CONFIG_FIELDS: Record<string, Kind> = {
@@ -50,16 +50,16 @@ export const CONFIG_FIELDS: Record<string, Kind> = {
 export const SYNCED_ALLOWED_FIELDS = ["notes"];
 
 const CONTROL_KEYS = ["id", "confirm", "expected_updated_at"];
-const kebab = (f: string) => f.replace(/_/g, "-");
+export const kebab = (f: string) => f.replace(/_/g, "-");
 
-function validate(field: string, kind: Kind, v: unknown): string | null {
+export function validate(field: string, kind: Kind, v: unknown): string | null {
   if (kind === "string") return typeof v === "string" && (field !== "name" || v.trim() !== "") ? null : `"${field}" must be ${field === "name" ? "a non-empty " : "a "}string`;
   if (kind === "date") return typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v) ? null : `"${field}" must be a date (YYYY-MM-DD)`;
   const s = String(v);
   return /^[1-9]\d*$/.test(s) && (typeof v === "number" || typeof v === "string") ? null : `"${field}" must be a positive integer id`;
 }
 
-const same = (a: unknown, b: unknown) => (a === null || a === undefined || a === "" ? "" : String(a)) === (b === null || b === undefined || b === "" ? "" : String(b));
+export const same = (a: unknown, b: unknown) => (a === null || a === undefined || a === "" ? "" : String(a)) === (b === null || b === undefined || b === "" ? "" : String(b));
 
 export async function updateConfiguration(
   client: WriteClient,
