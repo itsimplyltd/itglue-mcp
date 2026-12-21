@@ -211,8 +211,10 @@ async function runExisting(spec: ExistingSpec): Promise<ToolResult> {
   } catch {
     diffs = spec.verifyOnReadError ? spec.verifyOnReadError() : null;
   }
-  const card = cardFor(spec.action, spec.entityType, before.name, before.url, plan.changes, warnings, null, plan.summary);
-  return finish(card, { ...fields, updated_at: after?.stamp ?? null, changes: plan.changes }, diffs, spec.id, "WRITE APPLIED BUT VERIFICATION FAILED");
+  // The write may have renamed the record: report the name it has now, when the re-read gave one.
+  const nameNow = after?.name ?? before.name;
+  const card = cardFor(spec.action, spec.entityType, nameNow, before.url, plan.changes, warnings, null, plan.summary);
+  return finish(card, { ...fields, record: nameNow, updated_at: after?.stamp ?? null, changes: plan.changes }, diffs, spec.id, "WRITE APPLIED BUT VERIFICATION FAILED");
 }
 
 export function snapOf(doc: RawDoc, nameKey = "name"): Snap {

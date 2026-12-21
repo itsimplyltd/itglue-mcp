@@ -2,6 +2,7 @@
 
 ### Fixed
 
+- Guarded updates: after a rename, the result and its change card still showed the record's previous name. They now show the name read back after the write.
 - `update_configuration`: IT Glue's API answers HTTP 422 ("Attributes other than archived, purchased_at, restricted, mitp_device_expiration_date, mitp_end_of_life_date cannot be updated for a synced resource", observed 2026-12-22) to every field except `purchased_at` on ANY synced record, so the earlier allow-lists (notes only; the eight Autotask-only fields) passed the preview and failed at confirm. Synced records now accept only `purchased_at`; every other field (notes included) is refused whole in the preview, and a record whose sync state cannot be determined refuses every field (fail closed). A 422 at confirm is reported with IT Glue's error title/detail only. Supersedes the Autotask-only allow-list listed under Changed below.
 - `create_related_items`: when a re-read succeeds but a link is missing, the "not found on the source" message now also names any read that failed (HTTP status and error titles only), so a failed read is not mistaken for a missing link.
 - `create_related_items`: verification always reported `UNVERIFIED` and the preview never warned about an existing link, because the read-back of a link names its destination type in `resource-type-name`, which was not read. Type matching is now also tolerant of plural, case and separators. A failed re-read now reports only the HTTP status and error titles of each read (never the response body or detail text).
