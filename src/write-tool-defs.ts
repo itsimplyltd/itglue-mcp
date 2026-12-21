@@ -31,6 +31,8 @@ const KIND: Record<string, "existing" | "create"> = {
   create_document: "create",
   create_document_section: "create",
   create_location: "create",
+  create_configuration: "create",
+  create_related_items: "create",
   create_attachment: "create",
   publish_document: "existing",
   archive_document: "existing",

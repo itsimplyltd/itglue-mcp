@@ -33,6 +33,8 @@ export const CARD_TOOLS = [
   "create_flexible_asset",
   "update_flexible_asset",
   "update_configuration",
+  "create_configuration",
+  "create_related_items",
 ] as const;
 
 export type CardAction = "create" | "update" | "archive" | "unarchive" | "publish" | "delete";

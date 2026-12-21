@@ -99,6 +99,8 @@ If you do need the JWT fallback, provide it in whichever way matches your deploy
 - **get_configuration** - Get a specific configuration by ID
 - **archive_configuration** - Archive a configuration (soft delete — hides it from normal views but keeps it recoverable). Reversible with `unarchive_configuration`. Configurations synced from a PSA/RMM integration (`psaIntegration: enabled` / `syncActive: true`) may be restored or updated by the next sync, so tidy up the source system (Autotask / Datto RMM) first
 - **unarchive_configuration** - Restore a previously archived configuration so it appears in normal views again
+- **create_configuration** - Create a configuration (requires `organization_id`, `name`, `configuration_type_id`; other settable fields as for `update_configuration`). Preview-first; off unless `ITGLUE_CONFIG_WRITE_ENABLED=true`; warns about a same-name or same-serial configuration in the organisation
+- **create_related_items** - Link a record to 1 to 25 others (configurations, documents, flexible_assets, passwords, contacts, locations, domains). Preview-first; same organisation only; restricted or unreadable records are refused; passwords show id, name and username only
 
 ### Locations (Addresses/Sites)
 
@@ -161,11 +163,19 @@ How it behaves:
 
 **Breaking change:** every write tool is now PREVIEW BY DEFAULT, as `update_flexible_asset` and `create_flexible_asset` already were. A call without `confirm: true` writes nothing and returns what would change. Callers that relied on an immediate write must now confirm.
 
-- Tools: `create_document`, `publish_document`, `archive_document`, `unarchive_document`, `create_document_section`, `update_document_section`, `delete_document_section`, `create_location`, `update_location`, `create_attachment`, `archive_configuration`, `unarchive_configuration`, plus `update_configuration`.
+- Tools: `create_document`, `publish_document`, `archive_document`, `unarchive_document`, `create_document_section`, `update_document_section`, `delete_document_section`, `create_location`, `update_location`, `create_attachment`, `archive_configuration`, `unarchive_configuration`, plus `update_configuration`, `create_configuration` and `create_related_items`.
 - **Existing records** (update, archive, unarchive, publish, delete): the preview returns `updated_at`; `confirm: true` REQUIRES `expected_updated_at` and is refused if it is missing or stale. (Document sections that report no `updated-at` use a content hash as the version stamp.)
-- **Creates** (`create_document`, `create_document_section`, `create_location`, `create_attachment`): the preview returns a `preview_token` (HMAC over the arguments, valid 10 minutes, key `ITGLUE_FA_TOKEN_SECRET`); `confirm: true` REQUIRES it. Previews warn about a same-name location or document in the organisation.
+- **Creates** (`create_document`, `create_document_section`, `create_location`, `create_attachment`, `create_configuration`, `create_related_items`): the preview returns a `preview_token` (HMAC over the arguments, valid 10 minutes, key `ITGLUE_FA_TOKEN_SECRET`); `confirm: true` REQUIRES it. Previews warn about a same-name location or document in the organisation.
 - After a write the record is re-read and verified where the API allows.
 - **Change card.** All of these tools (and the two flexible asset tools) advertise the MCP Apps card `ui://itglue/change-card.html`. Results carry a normalised `_card` (`action`, `entityType`, `recordName`, `recordUrl`, `changes[]`, `warnings[]`, `confirmArgs`); the card shows a before/after table and a Confirm button that calls the same tool back with `confirmArgs`, then shows the verification result. All IT Glue text is rendered as text, never markup. Hosts without MCP Apps support just see the extra `_card` key in the JSON. Rebuild the card with `npm run build:ui`.
+
+#### create_configuration
+
+Gated by the same `ITGLUE_CONFIG_WRITE_ENABLED` switch as `update_configuration`; there is no organisation allow-list. Unknown keys, `restricted` and sync or PSA/RMM linkage fields are refused. A configuration that a Datto RMM or Autotask sync later manages is then governed by that sync.
+
+#### create_related_items
+
+Not behind the configuration switch. `POST /{resource_type}/{resource_id}/relationships/related_items` with `destination_id`, `destination_type` and optional `notes`. Before any write the source and every destination are read; the call is refused if any is restricted, unreadable, or in a different organisation from the source. Existing links are flagged in the preview, and after the write the source's related items are re-read to confirm each new link. A password value is never requested.
 
 #### update_configuration
 

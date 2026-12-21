@@ -41,6 +41,8 @@ export const GUARDED_WRITE_TOOLS: readonly string[] = [
   "create_flexible_asset",
   "update_flexible_asset",
   "update_configuration",
+  "create_configuration",
+  "create_related_items",
 ];
 
 /**
