@@ -124,6 +124,56 @@ describe("create_configuration", () => {
     expect(isErr(await client.callTool({ name: "create_configuration", arguments: { organization_id: 1, name: "x" } }))).toBe(true);
   });
 
+  const NAMED = { ...CFG, location_id: 501, contact_id: 601 };
+  const namedRoutes = (locOrg = 1): Route[] => [
+    ...cfgRoutes(),
+    { method: "GET", re: /\/organizations\/1$/, reply: () => ({ body: rec("1", "organizations", { name: "Test Org" }) }) },
+    { method: "GET", re: /\/configuration_types\/7$/, reply: () => ({ body: rec("7", "configuration-types", { name: "Laptop" }) }) },
+    { method: "GET", re: /\/locations\/501$/, reply: () => ({ body: rec("501", "locations", { name: "Head Office", "organization-id": locOrg }) }) },
+    { method: "GET", re: /\/contacts\/601$/, reply: () => ({ body: rec("601", "contacts", { name: "Test Person", "organization-id": 1 }) }) },
+  ];
+
+  it("shows resolved names instead of bare ids in the preview", async () => {
+    install(namedRoutes());
+    const out = parse(await (await connect()).callTool({ name: "create_configuration", arguments: NAMED }));
+    const rows = out["changes"] as Array<{ label: string; after: string }>;
+    const by = (l: string) => rows.find((r) => r.label === l)?.after;
+    expect(by("configuration type")).toBe("Laptop (7)");
+    expect(by("location")).toBe("Head Office (501)");
+    expect(by("contact")).toBe("Test Person (601)");
+    expect(by("organization")).toBe("Test Org (1)");
+    expect(rows.some((r) => / id$/.test(r.label))).toBe(false);
+  });
+
+  it("keeps the id and warns when an id cannot be found", async () => {
+    install(namedRoutes().filter((r) => !/locations/.test(String(r.re))));
+    const out = parse(await (await connect()).callTool({ name: "create_configuration", arguments: NAMED }));
+    expect((out["warnings"] as string[]).join(" ")).toContain("location_id 501 could not be found");
+    expect((out["changes"] as Array<{ field: string; after: string }>).find((r) => r.field === "location_id")?.after).toBe("501");
+  });
+
+  it("refuses a location in another organisation", async () => {
+    const calls = install(namedRoutes(2));
+    const r = await (await connect()).callTool({ name: "create_configuration", arguments: NAMED });
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("different organisation");
+    expect(text(r)).toContain("Nothing was written");
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it("accepts the preview token on confirm and writes only the raw ids", async () => {
+    const calls = install([
+      { method: "GET", re: /\/configurations\/55$/, reply: () => ({ body: rec("55", "configurations", { name: "test-switch-01", "serial-number": "SN-0001", "configuration-type-id": 7, "location-id": 501, "contact-id": 601 }) }) },
+      ...namedRoutes(),
+    ]);
+    const client = await connect();
+    const preview = parse(await client.callTool({ name: "create_configuration", arguments: NAMED }));
+    const r = await client.callTool({ name: "create_configuration", arguments: { ...NAMED, confirm: true, preview_token: preview["preview_token"] } });
+    expect(isErr(r)).toBe(false);
+    expect(writes(calls)).toHaveLength(1);
+    expect(writes(calls)[0].body).toEqual({ data: { type: "configurations", attributes: { name: "test-switch-01", configuration_type_id: 7, serial_number: "SN-0001", location_id: 501, contact_id: 601 } } });
+  });
+
   it("warns about duplicates by name and serial number", async () => {
     install(cfgRoutes([{ id: "9", type: "configurations", attributes: { name: "TEST-SWITCH-01", "serial-number": "sn-0001" } }]));
     const out = parse(await (await connect()).callTool({ name: "create_configuration", arguments: CFG }));

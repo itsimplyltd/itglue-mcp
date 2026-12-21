@@ -20,6 +20,17 @@ type Args = Record<string, unknown>;
 // ============================================================ CONFIGURATION ===
 
 const CONTROL_KEYS = ["confirm", "preview_token"];
+/** ID fields resolved to names in the create_configuration preview, and the path to read each from. */
+const ID_LOOKUPS: Record<string, string> = {
+  configuration_type_id: "configuration_types",
+  configuration_status_id: "configuration_statuses",
+  location_id: "locations",
+  contact_id: "contacts",
+  manufacturer_id: "manufacturers",
+  model_id: "models",
+  operating_system_id: "operating_systems",
+};
+const ORG_CHECKED = ["location_id", "contact_id"];
 const LINKAGE_PATTERN = /psa|rmm|sync|adapter|integration|autotask|datto|restricted/i;
 
 export async function createConfiguration(
@@ -53,6 +64,7 @@ export async function createConfiguration(
   if (attributes["configuration_type_id"] === undefined) return fail("configuration_type_id is required");
 
   const warnings: string[] = [];
+  const crossOrg: string[] = [];
   if (!isConfirm(a)) {
     const name = String(attributes["name"]).trim().toLowerCase();
     try {
@@ -80,7 +92,39 @@ export async function createConfiguration(
     }
   }
 
-  const changes = Object.entries(attributes).map(([k, v]) => change(k, null, v));
+  // Resolve supplied ID fields to names (display only; attributes and the token are untouched).
+  const names = new Map<string, string>();
+  let orgName: string | null = null;
+  await Promise.all([
+    (async () => {
+      try { const n = res(await client.getRaw(`/organizations/${org}`))?.attributes?.["name"]; if (typeof n === "string") orgName = n; } catch { /* context only */ }
+    })(),
+    ...Object.entries(ID_LOOKUPS).filter(([k]) => attributes[k] !== undefined).map(async ([k, path]) => {
+      const id = String(attributes[k]);
+      try {
+        const r = res(await client.getRaw(`/${path}/${id}`));
+        if (!r) { warnings.push(`${k} ${id} could not be found.`); return; }
+        const n = r.attributes?.["name"];
+        if (typeof n === "string") names.set(k, n);
+        if (ORG_CHECKED.includes(k)) {
+          const o = r.attributes?.["organization-id"];
+          if (o !== undefined && o !== null && String(o) !== String(org)) crossOrg.push(k);
+        }
+      } catch {
+        warnings.push(`${k} ${id} could not be found.`);
+      }
+    }),
+  ]);
+  if (crossOrg.length > 0) {
+    return fail(`${crossOrg.map((k) => `${k} ${String(attributes[k])}`).join(", ")} belongs to a different organisation from organization_id ${org}. Nothing was written.`);
+  }
+  const changes = [
+    ...(orgName !== null ? [change("organization", null, `${orgName} (${org})`, "organization")] : []),
+    ...Object.entries(attributes).map(([k, v]) => {
+      const n = names.get(k);
+      return n !== undefined ? change(k, null, `${n} (${String(v)})`, k.replace(/_id$/, "").replace(/_/g, " ")) : change(k, null, v);
+    }),
+  ];
   return runCreate({
     tool: "create_configuration", args: a, entityType: "configuration", recordName: String(attributes["name"]), changes, warnings,
     fields: { organization_id: org, attributes }, tokenSecret, now,
