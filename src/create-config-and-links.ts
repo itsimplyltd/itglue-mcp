@@ -365,7 +365,7 @@ export async function createRelatedItems(client: WriteClient, args: Args | undef
           if (after === null) {
             diffs.push(`UNVERIFIED: the source's related items could not be listed on re-read, so the links could not be confirmed${failures.length ? ` (${failures.join("; ")})` : ""}`);
           } else {
-            for (const it of items) if (!after.has(linkKey(it.type, it.id))) diffs.push(`link to ${RELATED_ITEM_TYPES[it.type]} ${it.id} not found on the source after the write`);
+            for (const it of items) if (!after.has(linkKey(it.type, it.id))) diffs.push(`link to ${RELATED_ITEM_TYPES[it.type]} ${it.id} not found on the source after the write${failures.length ? ` (${failures.join("; ")})` : ""}`);
           }
           // Extra cross-check only: the create response must also list every requested link.
           for (const it of items) if (!posted.has(linkKey(it.type, it.id))) diffs.push(`link to ${RELATED_ITEM_TYPES[it.type]} ${it.id} was not in IT Glue's create response`);
