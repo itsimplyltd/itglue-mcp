@@ -2,6 +2,7 @@
 
 ### Fixed
 
+- `create_related_items`: when a re-read succeeds but a link is missing, the "not found on the source" message now also names any read that failed (HTTP status and error titles only), so a failed read is not mistaken for a missing link.
 - `create_related_items`: verification always reported `UNVERIFIED` and the preview never warned about an existing link, because the read-back of a link names its destination type in `resource-type-name`, which was not read. Type matching is now also tolerant of plural, case and separators. A failed re-read now reports only the HTTP status and error titles of each read (never the response body or detail text).
 - Guarded write tools: `confirm` sent as the string `"true"` (as clients with an out-of-date copy of the tool schema send it) was silently treated as no confirm and answered with another preview. It now confirms, still subject to `expected_updated_at` / `preview_token`; any other non-boolean `confirm` is refused with nothing written.
 - Document sections: IT Glue does not move a section's `updated-at` when its content is edited, so the concurrency guard could not detect a stale preview. The section guard value is now an opaque version stamp (a hash of updated-at, content and kind), returned as `updated_at` and passed back as `expected_updated_at`.

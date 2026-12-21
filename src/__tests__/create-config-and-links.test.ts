@@ -513,4 +513,31 @@ describe("create_related_items read-back in the real IT Glue shape", () => {
     expect(text(r)).toContain("relationships endpoint: network error");
     expect(text(r)).not.toContain("ECONNREFUSED");
   });
+
+  it("names a failed read in the not-found message when the other read succeeds without the link", async () => {
+    const LEAK = "SECRET-DETAIL-VALUE-abc";
+    const routes = relRoutes();
+    routes.push({ method: "GET", re: /\/configurations\/3\/relationships\/related_items/, reply: () => ({ body: { data: [readLink("l1", "Document", 4)] } }) });
+    let written = false;
+    routes[0] = { method: "GET", re: /\/configurations\/3(\?|$)/, reply: () => (written ? { status: 500, body: { errors: [{ title: "Server hiccup", detail: LEAK }] } } : { body: srcBare() }) };
+    const post = routes[3];
+    routes[3] = { ...post, reply: (n) => { written = true; return post.reply(n); } };
+    install(routes);
+    const r = await confirmed(await connect());
+    expect(isErr(r)).toBe(true);
+    const t = text(r);
+    expect(t).toContain('link to Password 8 not found on the source after the write (show: HTTP 500 "Server hiccup")');
+    expect(t).not.toContain(LEAK);
+    expect(t).not.toContain("UNVERIFIED");
+  });
+
+  it("leaves the not-found message unchanged when both reads succeed", async () => {
+    const routes = withShow(() => ({ body: srcBare() }));
+    routes.push({ method: "GET", re: /\/configurations\/3\/relationships\/related_items/, reply: () => ({ body: { data: [readLink("l1", "Document", 4)] } }) });
+    install(routes);
+    const r = await confirmed(await connect());
+    expect(isErr(r)).toBe(true);
+    expect(text(r)).toContain("link to Password 8 not found on the source after the write");
+    expect(text(r)).not.toContain("not found on the source after the write (");
+  });
 });
