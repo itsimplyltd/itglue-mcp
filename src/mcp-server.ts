@@ -452,6 +452,32 @@ export class ITGlueClient {
     return deserializeResource(resource) as T;
   }
 
+  /** Like post, but returns EVERY record in the response (post keeps only the first of an array). */
+  async postAll<T>(path: string, body: Record<string, unknown>): Promise<T[]> {
+    const url = `${this.baseUrl}${path}`;
+    const response = await fetch(url, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        ...this.authHeaders(),
+        "Content-Type": "application/vnd.api+json",
+        Accept: "application/vnd.api+json",
+      },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      const errorBody = await response.text();
+      throw new Error(`IT Glue API error (${response.status}): ${errorBody}`);
+    }
+    const json = (await response.json()) as JsonApiResponse;
+    if (json.errors && json.errors.length > 0) {
+      const errorMessages = json.errors.map((e) => e.detail || e.title).join(", ");
+      throw new Error(`IT Glue API error: ${errorMessages}`);
+    }
+    const all = Array.isArray(json.data) ? json.data : json.data ? [json.data] : [];
+    return all.map((r) => deserializeResource(r) as T);
+  }
+
   async patch<T>(path: string, body: Record<string, unknown> = {}): Promise<T> {
     const url = `${this.baseUrl}${path}`;
 

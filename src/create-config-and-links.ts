@@ -20,6 +20,17 @@ type Args = Record<string, unknown>;
 // ============================================================ CONFIGURATION ===
 
 const CONTROL_KEYS = ["confirm", "preview_token"];
+/** ID fields resolved to names in the create_configuration preview, and the path to read each from. */
+const ID_LOOKUPS: Record<string, string> = {
+  configuration_type_id: "configuration_types",
+  configuration_status_id: "configuration_statuses",
+  location_id: "locations",
+  contact_id: "contacts",
+  manufacturer_id: "manufacturers",
+  model_id: "models",
+  operating_system_id: "operating_systems",
+};
+const ORG_CHECKED = ["location_id", "contact_id"];
 const LINKAGE_PATTERN = /psa|rmm|sync|adapter|integration|autotask|datto|restricted/i;
 
 export async function createConfiguration(
@@ -53,6 +64,8 @@ export async function createConfiguration(
   if (attributes["configuration_type_id"] === undefined) return fail("configuration_type_id is required");
 
   const warnings: string[] = [];
+  const crossOrg: string[] = [];
+  const unchecked: string[] = [];
   if (!isConfirm(a)) {
     const name = String(attributes["name"]).trim().toLowerCase();
     try {
@@ -80,7 +93,42 @@ export async function createConfiguration(
     }
   }
 
-  const changes = Object.entries(attributes).map(([k, v]) => change(k, null, v));
+  // Resolve supplied ID fields to names (display only; attributes and the token are untouched).
+  const names = new Map<string, string>();
+  let orgName: string | null = null;
+  await Promise.all([
+    (async () => {
+      try { const n = res(await client.getRaw(`/organizations/${org}`))?.attributes?.["name"]; if (typeof n === "string") orgName = n; } catch { /* context only */ }
+    })(),
+    ...Object.entries(ID_LOOKUPS).filter(([k]) => attributes[k] !== undefined).map(async ([k, path]) => {
+      const id = String(attributes[k]);
+      const strict = ORG_CHECKED.includes(k);
+      try {
+        const r = res(await client.getRaw(`/${path}/${id}`));
+        if (!r) { (strict ? unchecked : warnings).push(`${k} ${id} could not be found.`); return; }
+        const n = r.attributes?.["name"];
+        if (typeof n === "string") names.set(k, n);
+        if (strict) {
+          const o = r.attributes?.["organization-id"];
+          if (o === undefined || o === null || String(o) === "") unchecked.push(`${k} ${id} reports no organisation, so it cannot be checked.`);
+          else if (String(o) !== String(org)) crossOrg.push(k);
+        }
+      } catch {
+        (strict ? unchecked : warnings).push(`${k} ${id} could not be found.`);
+      }
+    }),
+  ]);
+  if (unchecked.length > 0) return fail(`${unchecked.join(" ")} Nothing was written.`);
+  if (crossOrg.length > 0) {
+    return fail(`${crossOrg.map((k) => `${k} ${String(attributes[k])}`).join(", ")} belongs to a different organisation from organization_id ${org}. Nothing was written.`);
+  }
+  const changes = [
+    ...(orgName !== null ? [change("organization", null, `${orgName} (${org})`, "organization")] : []),
+    ...Object.entries(attributes).map(([k, v]) => {
+      const n = names.get(k);
+      return n !== undefined ? change(k, null, `${n} (${String(v)})`, k.replace(/_id$/, "").replace(/_/g, " ")) : change(k, null, v);
+    }),
+  ];
   return runCreate({
     tool: "create_configuration", args: a, entityType: "configuration", recordName: String(attributes["name"]), changes, warnings,
     fields: { organization_id: org, attributes }, tokenSecret, now,
@@ -137,7 +185,7 @@ function readParams(type: string, withRelated: boolean): Record<string, unknown>
 
 /** Drops any password or OTP secret attribute so nothing secret is held or returned, even if IT Glue ignores the flag. */
 function stripSecrets(doc: RawDoc): void {
-  for (const r of Array.isArray(doc.data) ? doc.data : [doc.data]) {
+  for (const r of [...(Array.isArray(doc.data) ? doc.data : [doc.data]), ...(doc.included ?? [])]) {
     if (!r?.attributes) continue;
     for (const k of Object.keys(r.attributes)) if (/^(password|otp)([-_]|$)/i.test(k) && !/updated|changed/i.test(k)) delete r.attributes[k];
   }
@@ -172,17 +220,58 @@ function describe(e: Endpoint): string {
   return e.type === "passwords" ? `${base}, username: ${e.username ?? "(none)"}` : base;
 }
 
-/** Existing links on the source, as `normalisedType:id` keys. */
+/** Reads a link's destination from kebab-case attributes, or camelCase if the client already deserialised them. */
+function linkKeyOf(a: Record<string, unknown>): string | null {
+  const dt = a["destination-type"] ?? a["destinationType"] ?? a["resource-type"] ?? a["resourceType"];
+  const di = a["destination-id"] ?? a["destinationId"] ?? a["resource-id"] ?? a["resourceId"];
+  return dt !== undefined && dt !== null && di !== undefined && di !== null ? `${normType(dt)}:${String(di)}` : null;
+}
+
+const RELATED_TYPE = /related[-_]?items?/i;
+
+/**
+ * Existing links on the source, as `normalisedType:id` keys. Reads related-items entries from
+ * `included`, from `data` (the relationships endpoint), and resolves relationship ids against `included`.
+ */
 function existingLinks(doc: RawDoc): Set<string> {
   const out = new Set<string>();
-  const add = (r: RawResource) => {
-    const a = r.attributes ?? {};
-    const dt = a["destination-type"] ?? a["resource-type"];
-    const di = a["destination-id"] ?? a["resource-id"];
-    if (dt !== undefined && di !== undefined) out.add(`${normType(dt)}:${String(di)}`);
+  const add = (r: { attributes?: Record<string, unknown> } | undefined) => {
+    const k = r ? linkKeyOf(r.attributes ?? {}) : null;
+    if (k) out.add(k);
   };
-  for (const inc of doc.included ?? []) if (/related[-_]?items?/i.test(inc.type ?? "")) add(inc);
+  const byId = new Map<string, RawResource>();
+  for (const inc of doc.included ?? []) {
+    if (RELATED_TYPE.test(inc.type ?? "")) { add(inc); byId.set(String(inc.id), inc); }
+  }
+  for (const r of Array.isArray(doc.data) ? doc.data : [doc.data]) {
+    if (!r) continue;
+    if (RELATED_TYPE.test(r.type ?? "")) add(r);
+    for (const [name, rel] of Object.entries(r.relationships ?? {})) {
+      if (!RELATED_TYPE.test(name)) continue;
+      const d = rel?.data;
+      for (const e of Array.isArray(d) ? d : d ? [d] : []) {
+        const ent = e as { id?: unknown; attributes?: Record<string, unknown> };
+        add(ent);
+        if (ent.id !== undefined) add(byId.get(String(ent.id)));
+      }
+    }
+  }
   return out;
+}
+
+/** Lists the source's links: the include first, then the relationships endpoint if a requested link is missing. Null when nothing could be listed. */
+async function listLinks(client: WriteClient, rtype: string, rid: string | number, wanted: string[]): Promise<Set<string> | null> {
+  const out = new Set<string>();
+  const take = (doc: RawDoc) => {
+    if (rtype === "passwords") stripSecrets(doc);
+    for (const k of existingLinks(doc)) out.add(k);
+  };
+  try { take(await client.getRaw(`/${rtype}/${rid}`, readParams(rtype, true))); } catch { /* try the endpoint below */ }
+  if (wanted.every((k) => out.has(k))) return out;
+  try {
+    take(await client.getRaw(`/${rtype}/${rid}/relationships/related_items`, { "page[size]": 1000, ...(rtype === "passwords" ? { show_password: false } : {}) }));
+  } catch { /* keep what we have */ }
+  return out.size > 0 ? out : null;
 }
 
 const linkKey = (type: string, id: string) => `${normType(RELATED_ITEM_TYPES[type])}:${id}`;
@@ -241,7 +330,7 @@ export async function createRelatedItems(client: WriteClient, args: Args | undef
     changes, warnings,
     fields: { resource_type: rtype, resource_id: rid, link_count: items.length }, tokenSecret, now,
     create: async () => {
-      const created = await client.post<{ id?: string | number }>(`/${rtype}/${rid}/relationships/related_items`, {
+      const body = {
         data: items.map((it) => ({
           type: "related_items",
           attributes: {
@@ -250,13 +339,30 @@ export async function createRelatedItems(client: WriteClient, args: Args | undef
             ...(it.notes !== null ? { notes: it.notes } : {}),
           },
         })),
-      });
+      };
+      const path = `/${rtype}/${rid}/relationships/related_items`;
+      // Read ALL created records: post() collapses an array response to its first element.
+      const created = client.postAll
+        ? await client.postAll<Record<string, unknown>>(path, body)
+        : [await client.post<Record<string, unknown>>(path, body)];
+      const records = created.filter((c) => c && typeof c === "object");
+      const posted = new Set<string>();
+      for (const c of records) { const k = linkKeyOf(c); if (k) posted.add(k); }
+      const first = records[0]?.["id"];
       return {
-        id: created?.id !== undefined ? String(created.id) : null,
-        fields: { related_item: created },
+        id: first !== undefined ? String(first) : null,
+        fields: { related_items: records, related_item: records[0] },
         verify: async () => {
-          const after = existingLinks(await client.getRaw(`/${rtype}/${rid}`, readParams(rtype, true)));
-          return items.filter((it) => !after.has(linkKey(it.type, it.id))).map((it) => `link to ${RELATED_ITEM_TYPES[it.type]} ${it.id} not found on the source after the write`);
+          const diffs: string[] = [];
+          const after = await listLinks(client, rtype, rid, items.map((it) => linkKey(it.type, it.id)));
+          if (after === null) {
+            diffs.push("UNVERIFIED: the source's related items could not be listed on re-read, so the links could not be confirmed");
+          } else {
+            for (const it of items) if (!after.has(linkKey(it.type, it.id))) diffs.push(`link to ${RELATED_ITEM_TYPES[it.type]} ${it.id} not found on the source after the write`);
+          }
+          // Extra cross-check only: the create response must also list every requested link.
+          for (const it of items) if (!posted.has(linkKey(it.type, it.id))) diffs.push(`link to ${RELATED_ITEM_TYPES[it.type]} ${it.id} was not in IT Glue's create response`);
+          return diffs;
         },
       };
     },
