@@ -1,5 +1,5 @@
 /**
- * list_domains, update_email_domains and the refused-write reporting they share with
+ * list_domains, update_asset_domains and the refused-write reporting they share with
  * update_flexible_asset. All ids and names are made up; fetch is stubbed.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -72,7 +72,7 @@ async function call(name: string, args: Record<string, unknown>) {
   const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content?: Array<{ text?: string }> };
   return { error: r.isError === true, text: unwrapUntrusted(r.content?.[0]?.text ?? "") };
 }
-const edit = (args: Record<string, unknown>) => call("update_email_domains", { id: 700, ...args });
+const edit = (args: Record<string, unknown>) => call("update_asset_domains", { id: 700, ...args });
 const GO = { confirm: true, expected_updated_at: T1 };
 
 const originalEnv = process.env;
@@ -110,13 +110,13 @@ describe("list_domains", () => {
   });
 });
 
-describe("update_email_domains", () => {
+describe("update_asset_domains", () => {
   it("previews names before and after and writes nothing", async () => {
     install({ gets: [asset(BASE)] });
     const r = await edit({ add: ["B.Example "] });
     const body = JSON.parse(r.text);
     expect(body.changes).toEqual([{ key: "domain-s", before: ["a.example"], after: ["a.example", "b.example"] }]);
-    expect(body._card.tool).toBe("update_email_domains");
+    expect(body._card.tool).toBe("update_asset_domains");
     expect(body._card.confirmArgs).toEqual({ id: "700", add: ["b.example"], ...GO });
     expect(patches()).toHaveLength(0);
   });

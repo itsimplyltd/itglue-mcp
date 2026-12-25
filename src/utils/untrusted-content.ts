@@ -126,7 +126,7 @@ export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set<string>([
  * Write tools whose results can include stored IT Glue text (current record
  * names, previous values, read-back "found" values on a verification
  * mismatch, parent record names). Reviewed one by one:
- * - update_configuration, update_flexible_asset, update_email_domains, create_flexible_asset:
+ * - update_configuration, update_flexible_asset, update_asset_domains, create_flexible_asset:
  *   return a verification read-back of the stored record.
  * - create_location, update_location, create_document, create_document_section,
  *   update_document_section, delete_document_section, create_attachment,
@@ -143,7 +143,7 @@ const WRITE_TOOLS_WITH_STORED_TEXT: readonly string[] = [
   "delete_configuration_interface",
   "update_configuration",
   "update_flexible_asset",
-  "update_email_domains",
+  "update_asset_domains",
   "create_flexible_asset",
   "create_location",
   "update_location",

@@ -109,7 +109,7 @@ export async function updateAssetDomains(
   const list = (s: string | undefined) => (s ?? "").split(",").map((x) => x.trim()).filter(Boolean);
   const domainTypes = list(domainTypeIdsEnv);
   const types = list(writableTypeIdsEnv).filter((t) => domainTypes.includes(t));
-  if (types.length === 0) return fail(`update_email_domains is not enabled on this server (${DOMAIN_TYPES_ENV}). Nothing was written.`);
+  if (types.length === 0) return fail(`update_asset_domains is not enabled on this server (${DOMAIN_TYPES_ENV}). Nothing was written.`);
 
   const planTag = async (ctx: TagPlanContext): Promise<TagPlan | ToolResult> => {
     const field = domainField(ctx.fields, ctx.traits);

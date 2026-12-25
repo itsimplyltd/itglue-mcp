@@ -32,7 +32,7 @@ export const CARD_TOOLS = [
   "unarchive_configuration",
   "create_flexible_asset",
   "update_flexible_asset",
-  "update_email_domains",
+  "update_asset_domains",
   "update_configuration",
   "create_configuration",
   "create_related_items",

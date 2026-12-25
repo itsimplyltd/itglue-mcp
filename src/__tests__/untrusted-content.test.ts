@@ -194,7 +194,7 @@ describe("applyUntrustedContentMarkers", () => {
   describe.each([
     "update_configuration",
     "update_flexible_asset",
-    "update_email_domains",
+    "update_asset_domains",
     "create_flexible_asset",
     "create_location",
     "update_location",
