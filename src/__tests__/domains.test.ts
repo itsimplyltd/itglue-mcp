@@ -324,3 +324,43 @@ describe("refused writes on the shared existing-record path (update_location)", 
     expect(t).not.toContain("PRIVATE");
   });
 });
+
+describe("ITGLUE_FA_BLOCKED_VALUES", () => {
+  afterEach(() => { delete process.env.ITGLUE_FA_BLOCKED_VALUES; });
+  const set = (traits: Record<string, unknown>) => call("update_flexible_asset", { id: 700, traits });
+  it.each(["Approved", " approved ", "APPROVED"])("refuses to set the value %j and writes nothing", async (v) => {
+    process.env.ITGLUE_FA_BLOCKED_VALUES = `111:type=Cloud; ${TYPE}:type=Approved`;
+    install({ gets: [asset(BASE)] });
+    const r = await set({ type: v });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain('cannot be set to "Approved" through this connector');
+    expect(mockFetch.mock.calls.some(([, i]) => i?.method === "PATCH")).toBe(false);
+  });
+  it("still allows other values, other types' rules, and records that already hold the value", async () => {
+    process.env.ITGLUE_FA_BLOCKED_VALUES = `111:type=Cloud;${TYPE}:type=Approved`;
+    install({ gets: [asset(BASE)] });
+    expect((await set({ type: "Cloud" })).error).toBe(false);
+    install({ gets: [asset({ ...BASE, type: "Approved" })] });
+    expect((await set({ notes: "x" })).error).toBe(false);
+  });
+  it.each(["900", "900:type", "900:type=", "x:type=y", "900:Type=y"])("refuses every write when the entry %j cannot be read", async (entry) => {
+    process.env.ITGLUE_FA_BLOCKED_VALUES = entry;
+    install({ gets: [asset(BASE)] });
+    expect((await set({ notes: "x" })).text).toContain("cannot be read");
+  });
+  it("refuses the type when the rule names a field it does not have", async () => {
+    process.env.ITGLUE_FA_BLOCKED_VALUES = `${TYPE}:state=Approved`;
+    install({ gets: [asset(BASE)] });
+    expect((await set({ notes: "x" })).text).toContain("not a field of this asset type");
+  });
+  it("applies to create as well", async () => {
+    process.env.ITGLUE_FA_BLOCKED_VALUES = `${TYPE}:type=Approved`;
+    process.env.ITGLUE_FA_CREATE_ORG_IDS = String(ORG);
+    try {
+      install({ gets: [asset(BASE)], fields: [{ key: "type", kind: "Text", required: true }] });
+      const r = await call("create_flexible_asset", { organization_id: ORG, flexible_asset_type_id: TYPE, traits: { type: "Approved" } });
+      expect(r.error).toBe(true);
+      expect(r.text).toContain("cannot be set to");
+    } finally { delete process.env.ITGLUE_FA_CREATE_ORG_IDS; }
+  });
+});

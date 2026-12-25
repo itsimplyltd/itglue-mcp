@@ -5,6 +5,7 @@
  * writable kinds, same value normalisation and verification) and adds a
  * preview token, a required-field check and a duplicate-title guard.
  */
+import { BLOCKED_VALUES_ENV, blockedValueProblem } from "./blocked-values.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   FA_ALLOWED_KINDS,
@@ -204,6 +205,9 @@ export async function createFlexibleAsset(
     if (problem) return fail(`${problem}. Nothing was written.`);
     if (unvalidatedSelect(f, value)) unvalidated.push(key);
   }
+
+  const blocked = blockedValueProblem(process.env[BLOCKED_VALUES_ENV], typeStr, byKey.keys(), requested);
+  if (blocked) return fail(`${blocked}. Nothing was written.`);
 
   for (const f of fields) {
     if (!f.required) continue;

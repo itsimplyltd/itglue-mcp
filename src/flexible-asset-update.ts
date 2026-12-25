@@ -9,6 +9,7 @@
 
 export const FA_ALLOWED_KINDS = ["Text", "Textbox", "Number", "Date", "Select", "Checkbox"] as const;
 
+import { BLOCKED_VALUES_ENV, blockedValueProblem } from "./blocked-values.js";
 import { readConfirm } from "./confirm-flag.js";
 import { describeAfterRejection, isClientRejection, shortValue, type AfterRejection, type Difference } from "./rejected-write.js";
 import { rawDocIsRestricted } from "./restricted.js";
@@ -349,6 +350,9 @@ export async function updateFlexibleAsset(
     if (problem) return fail(`${problem}. Nothing was written.`);
     if (unvalidatedSelect(f, value)) unvalidated.push(key);
   }
+
+  const blocked = blockedValueProblem(process.env[BLOCKED_VALUES_ENV], before.typeId, byKey.keys(), requested);
+  if (blocked) return fail(`${blocked}. Nothing was written.`);
 
   let plan: TagPlan | null = null;
   if (planTag) {
