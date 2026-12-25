@@ -25,6 +25,7 @@ import {
   type ToolResult,
 } from "./flexible-asset-update.js";
 import { readConfirm } from "./confirm-flag.js";
+import { REFUSED_CREATE_NOTE } from "./rejected-write.js";
 import { consumePreviewToken } from "./token-replay.js";
 import { cardFor, change as cardChange, doneCard } from "./write-card.js";
 
@@ -303,7 +304,7 @@ export async function createFlexibleAsset(
     const msg = e instanceof Error ? e.message : String(e);
     const rejected = /\(4\d\d\)/.test(msg);
     return fail(
-      `IT Glue rejected the create: ${msg}. ${rejected ? "IT Glue rejects the whole request on a 4xx, so nothing was created." : "The outcome is unknown; search for the record before retrying."}`
+      `IT Glue rejected the create: ${msg}. ${rejected ? REFUSED_CREATE_NOTE : "The outcome is unknown; search for the record before retrying."}`
     );
   }
 

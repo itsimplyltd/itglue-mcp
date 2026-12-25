@@ -249,7 +249,7 @@ describe("update_configuration on a synced record (purchased_at only)", () => {
     expect(text(r)).toContain("HTTP 422");
     expect(text(r)).toContain("Unprocessable Entity");
     expect(text(r)).toContain("cannot be updated for a synced resource");
-    expect(text(r)).toContain("Nothing was written");
+    expect(text(r)).toContain("nothing was written");
     expect(text(r)).not.toContain("SHOULD-NOT-LEAK");
     expect(calls.length).toBeGreaterThan(0);
   });

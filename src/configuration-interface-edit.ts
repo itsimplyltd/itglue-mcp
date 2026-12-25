@@ -56,7 +56,7 @@ export function describeClientRejection(e: unknown, what: string): string | null
       .slice(0, 3)
       .map((t) => (t.length > 200 ? `${t.slice(0, 200)}...` : t));
   } catch { /* no usable detail */ }
-  return `IT Glue rejected the ${what} (HTTP ${m[1]}${parts.length ? `: ${parts.join("; ")}` : ""}). Nothing changed.`;
+  return `IT Glue rejected the ${what} (HTTP ${m[1]}${parts.length ? `: ${parts.join("; ")}` : ""}).`;
 }
 
 interface Context {
@@ -282,7 +282,17 @@ export async function deleteConfigurationInterface(
     await client.delete(ctx.itemPath);
   } catch (e) {
     const safe = describeClientRejection(e, "delete");
-    if (safe) return fail(safe);
+    if (safe) {
+      let state = "The interfaces could not be re-listed, so the outcome is unknown; check them before retrying.";
+      try {
+        const doc = await client.getRaw(ctx.listPath, { "page[size]": 1000 });
+        const now = (Array.isArray(doc.data) ? doc.data : doc.data ? [doc.data] : []) as RawResource[];
+        state = now.some((r) => String(r.id) === iid)
+          ? "The interfaces were re-listed and this one is still there, so nothing was deleted."
+          : "The interfaces were re-listed and this one is GONE even though IT Glue refused the delete.";
+      } catch { /* unknown outcome */ }
+      return fail(`${safe} ${state}`);
+    }
     return fail(`The delete outcome is unknown (${describeReadFailure(e)}); re-list the configuration's interfaces before retrying.`);
   }
 

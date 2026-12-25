@@ -170,7 +170,7 @@ describe("describeClientRejection", () => {
     expect(s).toContain("z".repeat(200) + "...");
     expect(s).not.toContain("z".repeat(201));
     expect(s.split("; ")).toHaveLength(3);
-    expect(s).toContain("Nothing changed");
+    expect(s).not.toMatch(/nothing (changed|was written)/i);
   });
   it("returns null for non-4xx", () => expect(describeClientRejection(new Error("IT Glue API error (500): x"), "change")).toBeNull());
 });
@@ -306,7 +306,7 @@ describe("update_configuration_interface", () => {
     expect(t).not.toContain("LEAK-ME");
     expect(t).not.toContain("y".repeat(201));
     expect(t).toContain("HTTP 422");
-    expect(t).toContain("nothing changed");
+    expect(t).toContain("is unchanged, so nothing was written");
   });
 });
 
@@ -471,7 +471,7 @@ describe("delete_configuration_interface", () => {
     const r = await call(c, "delete_configuration_interface", { ...DEL, confirm: true, preview_token: p["preview_token"] });
     expect(isErr(r)).toBe(true);
     expect(text(r)).toContain("HTTP 403");
-    expect(text(r)).toContain("Nothing changed");
+    expect(text(r)).toContain("still there, so nothing was deleted");
     expect(text(r)).not.toContain("d".repeat(201));
   });
 });

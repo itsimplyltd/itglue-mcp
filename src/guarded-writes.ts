@@ -16,6 +16,7 @@ import { PREVIEW_TOKEN_TTL_SECONDS, tokenKey } from "./flexible-asset-create.js"
 import { fail, isPlainObject, ok, type RawClient, type RawDoc, type RawResource, type ToolResult } from "./flexible-asset-update.js";
 import { detectConfigSync, readConfigurationRaw } from "./configuration-sync.js";
 import { isConfirm, readConfirm } from "./confirm-flag.js";
+import { attributeDifferences, describeAfterRejection, isClientRejection, REFUSED_CREATE_NOTE } from "./rejected-write.js";
 import { consumePreviewToken } from "./token-replay.js";
 import { parentRestrictionRefusal, RESTRICTED_MESSAGE } from "./restricted.js";
 import {
@@ -99,11 +100,10 @@ export function posInt(v: unknown): string | null {
   return /^[1-9]\d*$/.test(s) ? s : null;
 }
 
-function writeError(what: string, e: unknown): ToolResult {
+function writeError(what: string, e: unknown, afterRejection: string): ToolResult {
   const msg = e instanceof Error ? e.message : String(e);
-  const rejected = /\(4\d\d\)/.test(msg);
   return fail(
-    `IT Glue rejected the ${what}: ${msg}. ${rejected ? "IT Glue rejects the whole request on a 4xx, so nothing changed." : "The outcome is unknown; re-read the record before retrying."}`
+    `IT Glue rejected the ${what}: ${msg}. ${isClientRejection(e) ? afterRejection : "The outcome is unknown; re-read the record before retrying."}`
   );
 }
 
@@ -200,7 +200,13 @@ async function runExisting(spec: ExistingSpec): Promise<ToolResult> {
   try {
     await spec.write();
   } catch (e) {
-    return writeError("write", e);
+    let differences: string[] | null = null;
+    if (isClientRejection(e)) {
+      try {
+        differences = attributeDifferences(before.attrs, (await spec.read()).attrs);
+      } catch { /* unknown outcome */ }
+    }
+    return writeError("write", e, describeAfterRejection(differences));
   }
 
   let after: Snap | null = null;
@@ -273,7 +279,7 @@ export async function runCreate(spec: CreateSpec): Promise<ToolResult> {
   try {
     made = await spec.create();
   } catch (e) {
-    return writeError("create", e);
+    return writeError("create", e, REFUSED_CREATE_NOTE);
   }
   if ("content" in made) return made;
   let diffs: string[] | null;
