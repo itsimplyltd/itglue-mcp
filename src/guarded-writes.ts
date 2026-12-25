@@ -16,6 +16,7 @@ import { PREVIEW_TOKEN_TTL_SECONDS, tokenKey } from "./flexible-asset-create.js"
 import { fail, isPlainObject, ok, type RawClient, type RawDoc, type RawResource, type ToolResult } from "./flexible-asset-update.js";
 import { detectConfigSync, readConfigurationRaw } from "./configuration-sync.js";
 import { isConfirm, readConfirm } from "./confirm-flag.js";
+import { attributeDifferences, describeAfterRejection, isClientRejection, REFUSED_CREATE_NOTE, type ActionCheck, type AfterRejection } from "./rejected-write.js";
 import { consumePreviewToken } from "./token-replay.js";
 import { parentRestrictionRefusal, RESTRICTED_MESSAGE } from "./restricted.js";
 import {
@@ -26,6 +27,7 @@ import {
   type CardAction,
   type CardChange,
   type ChangeCard,
+  fmtValue,
 } from "./write-card.js";
 
 export interface WriteClient extends RawClient {
@@ -99,11 +101,10 @@ export function posInt(v: unknown): string | null {
   return /^[1-9]\d*$/.test(s) ? s : null;
 }
 
-function writeError(what: string, e: unknown): ToolResult {
+function writeError(what: string, e: unknown, afterRejection: string): ToolResult {
   const msg = e instanceof Error ? e.message : String(e);
-  const rejected = /\(4\d\d\)/.test(msg);
   return fail(
-    `IT Glue rejected the ${what}: ${msg}. ${rejected ? "IT Glue rejects the whole request on a 4xx, so nothing changed." : "The outcome is unknown; re-read the record before retrying."}`
+    `IT Glue rejected the ${what}: ${msg}. ${isClientRejection(e) ? afterRejection : "The outcome is unknown; re-read the record before retrying."}`
   );
 }
 
@@ -200,7 +201,24 @@ async function runExisting(spec: ExistingSpec): Promise<ToolResult> {
   try {
     await spec.write();
   } catch (e) {
-    return writeError("write", e);
+    let state: AfterRejection = "unreadable";
+    let check: ActionCheck = "notMet";
+    if (isClientRejection(e)) {
+      try {
+        const now = await spec.read();
+        const wanted = new Map(plan.changes.map((c) => [c.field.replace(/_/g, "-"), c.after]));
+        state = now.attrs["restricted"] === true
+          ? "restricted"
+          : attributeDifferences(before.attrs, now.attrs, (k, v) =>
+              !wanted.has(k) ? "other" : fmtValue(v) === wanted.get(k) ? "applied" : "altered");
+        // A delete that is still readable was not carried out; every other action has its own check.
+        if (spec.action !== "delete" && state !== "restricted") {
+          if (spec.verify(before, before)?.length) check = spec.verify(before, now)?.length === 0 ? "met" : "notMet";
+          else check = "blind";
+        }
+      } catch { /* stays unreadable */ }
+    }
+    return writeError("write", e, describeAfterRejection(state, check));
   }
 
   let after: Snap | null = null;
@@ -273,7 +291,7 @@ export async function runCreate(spec: CreateSpec): Promise<ToolResult> {
   try {
     made = await spec.create();
   } catch (e) {
-    return writeError("create", e);
+    return writeError("create", e, REFUSED_CREATE_NOTE);
   }
   if ("content" in made) return made;
   let diffs: string[] | null;

@@ -5,6 +5,7 @@
  * writable kinds, same value normalisation and verification) and adds a
  * preview token, a required-field check and a duplicate-title guard.
  */
+import { BLOCKED_VALUES_ENV, blockedValueProblem } from "./blocked-values.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   FA_ALLOWED_KINDS,
@@ -25,6 +26,7 @@ import {
   type ToolResult,
 } from "./flexible-asset-update.js";
 import { readConfirm } from "./confirm-flag.js";
+import { REFUSED_CREATE_NOTE } from "./rejected-write.js";
 import { consumePreviewToken } from "./token-replay.js";
 import { cardFor, change as cardChange, doneCard } from "./write-card.js";
 
@@ -204,6 +206,9 @@ export async function createFlexibleAsset(
     if (unvalidatedSelect(f, value)) unvalidated.push(key);
   }
 
+  const blocked = blockedValueProblem(process.env[BLOCKED_VALUES_ENV], typeStr, byKey.keys(), requested);
+  if (blocked) return fail(`${blocked}. Nothing was written.`);
+
   for (const f of fields) {
     if (!f.required) continue;
     if (NEVER_SET_KINDS.includes(f.kind)) {
@@ -303,7 +308,7 @@ export async function createFlexibleAsset(
     const msg = e instanceof Error ? e.message : String(e);
     const rejected = /\(4\d\d\)/.test(msg);
     return fail(
-      `IT Glue rejected the create: ${msg}. ${rejected ? "IT Glue rejects the whole request on a 4xx, so nothing was created." : "The outcome is unknown; search for the record before retrying."}`
+      `IT Glue rejected the create: ${msg}. ${rejected ? REFUSED_CREATE_NOTE : "The outcome is unknown; search for the record before retrying."}`
     );
   }
 

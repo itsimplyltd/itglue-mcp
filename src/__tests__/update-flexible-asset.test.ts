@@ -277,7 +277,7 @@ describe("update_flexible_asset", () => {
       process.env[PT] = TYPE_ID;
       route([assetDoc(withPw), assetDoc(withPw), assetDoc({ ...withPw, notes: "n" }, { updatedAt: T2 })]);
       const pre = await call({ id: ASSET, traits: { notes: "n" } });
-      expect(JSON.parse(pre.text).passwordTraits).toEqual(["admin-login: passed through unchanged (id only)"]);
+      expect(JSON.parse(pre.text).passwordTraits).toEqual(["admin-login: link resent; the password value was not checked"]);
       expect(pre.text).not.toContain("98765");
       route([assetDoc(withPw), assetDoc(withPw), assetDoc({ ...withPw, notes: "n" }, { updatedAt: T2 })]);
       const r = await call({ id: ASSET, traits: { notes: "n" }, confirm: true });

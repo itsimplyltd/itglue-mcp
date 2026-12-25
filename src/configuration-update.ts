@@ -70,7 +70,7 @@ function describeWriteRejection(e: unknown): string | null {
       .slice(0, 3)
       .map((t) => (t.length > 200 ? `${t.slice(0, 200)}...` : t));
   } catch { /* no usable detail */ }
-  return `IT Glue rejected the change (HTTP 422${parts.length ? `: ${parts.join("; ")}` : ""}). On a synced record IT Glue's API only accepts purchased_at; change other fields in the source system (Autotask / Datto RMM). Nothing was written.`;
+  return `IT Glue rejected the change (HTTP 422${parts.length ? `: ${parts.join("; ")}` : ""}). On a synced record IT Glue's API only accepts purchased_at; change other fields in the source system (Autotask / Datto RMM).`;
 }
 
 const CONTROL_KEYS = ["id", "confirm", "expected_updated_at"];

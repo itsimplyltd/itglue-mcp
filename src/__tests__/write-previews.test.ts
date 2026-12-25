@@ -278,6 +278,46 @@ describe.each(EXISTING)("$tool (existing record, preview by default)", (c) => {
   });
 });
 
+describe("a refused write (422) on an existing record", () => {
+  async function refused(c: ExistingCase, after: Record<string, unknown>, args = c.args) {
+    let sent = false;
+    const rel = c.readType === "configurations" ? CONFIG_REL : undefined;
+    install([
+      { method: "GET", re: c.readRe, reply: () => ({ body: doc(c.readId, c.readType, sent ? after : c.before, rel) }) },
+      { method: c.write.method, re: c.write.re, reply: () => { sent = true; return { status: 422, body: { errors: [{ title: "Unprocessable" }] } }; } },
+    ]);
+    const r = await (await connect()).callTool({ name: c.tool, arguments: { ...args, confirm: true, expected_updated_at: stampFor(c) } });
+    expect(sent).toBe(true);
+    expect(isErr(r)).toBe(true);
+    return text(r);
+  }
+  it.each(EXISTING.filter((c) => !c.deletes))("$tool: says possibly applied when the change is there", async (c) => {
+    const t = await refused(c, c.after);
+    expect(t).toMatch(/POSSIBLY (PARTLY )?APPLIED/);
+    expect(t).not.toContain("someone else");
+  });
+  it.each(EXISTING)("$tool: says unchanged when nothing differs", async (c) => {
+    expect(await refused(c, c.before)).toContain("is unchanged, so nothing was written");
+  });
+  it("recognises a section longer than the 400 characters a preview shows", async () => {
+    const c = EXISTING[1];
+    const content = `<p>${"x".repeat(900)}</p>`;
+    const t = await refused(c, { ...c.after, content }, { ...c.args, content });
+    expect(t).toContain("POSSIBLY APPLIED");
+    expect(t).not.toContain("someone else");
+  });
+  it("does not claim an archive was applied when only something else changed", async () => {
+    const c = EXISTING[4];
+    const t = await refused(c, { ...c.before, name: "Renamed" });
+    expect(t).not.toContain("APPLIED");
+    expect(t).toContain("possibly by someone else: name");
+  });
+  it("says unknown when re-publishing a document that was already published", async () => {
+    const c = { ...EXISTING[3], before: { ...EXISTING[3].before, published: true } };
+    expect(await refused(c, c.before)).toContain("outcome is unknown");
+  });
+});
+
 describe("existing-record verification failure", () => {
   it("reports WRITE APPLIED BUT VERIFICATION FAILED when the re-read disagrees", async () => {
     const c = EXISTING[3]; // publish_document

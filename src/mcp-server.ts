@@ -23,6 +23,7 @@ import { buildDocumentCard, DOCUMENT_CARD_META } from "./card.builder.js";
 import { applyUntrustedContentMarkers } from "./utils/untrusted-content.js";
 import { applyRestrictedFilter, parentRestrictionRefusal, rawDocIsRestricted, restrictedRefusal } from "./restricted.js";
 import { invalidIdArgument, positiveIntId } from "./id-guard.js";
+import { listDomains, updateAssetDomains, DOMAIN_TYPES_ENV } from "./domains.js";
 import { updateFlexibleAsset, type RawDoc, type ToolResult } from "./flexible-asset-update.js";
 import { createFlexibleAsset } from "./flexible-asset-create.js";
 import { getFlexibleAssetTypeFields } from "./flexible-asset-fields.js";
@@ -1302,6 +1303,20 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
           required: ["id"],
         },
       },
+      // Domains
+      {
+        name: "list_domains",
+        description:
+          "List every domain IT Glue holds for one organization, with registrar and expiry date. Read-only: IT Glue's API cannot add, change or remove domains. To link one of these to a flexible asset use update_asset_domains.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            organization_id: { type: ["string", "number"], description: "Organization ID (positive integer)" },
+          },
+          required: ["organization_id"],
+        },
+        annotations: { readOnlyHint: true },
+      },
       // Locations
       {
         name: "search_locations",
@@ -2079,6 +2094,23 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
           },
           required: ["id", "traits"],
         },
+      },
+      {
+        name: "update_asset_domains",
+        description:
+          "Add domains to, or remove domains from, the domains field of a flexible asset (for example Domain(s) on Email, or Associated Domains on Microsoft 365), by domain name. PREVIEW BY DEFAULT: returns the domains before and after plus the record's updated_at, and writes nothing. To write, call again with the same arguments plus confirm=true AND expected_updated_at set to the preview's updated_at (required; refused if the record changed). Domains to add must already be in the same organisation's IT Glue domain list (see list_domains); IT Glue's API cannot create domains, so a missing one has to be added in IT Glue first. Refuses to leave the record with no domains. Only enabled for the asset types listed in ITGLUE_FA_DOMAIN_TYPE_IDS. Changes only the links on this record, never the domains themselves. Every other field is resent unchanged and the record is re-read to verify the write.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: ["string", "number"], description: "Flexible asset ID (positive integer)" },
+            add: { type: "array", items: { type: "string" }, description: "Domain names to link, for example [\"example.com\"]" },
+            remove: { type: "array", items: { type: "string" }, description: "Domain names to unlink" },
+            confirm: { type: "boolean", description: "Set true to actually write; requires expected_updated_at. Default false returns a preview only." },
+            expected_updated_at: { type: "string", description: "Required with confirm=true: the updated_at value returned by the preview. The write is refused if the record has changed since." },
+          },
+          required: ["id"],
+        },
+        annotations: { readOnlyHint: false, destructiveHint: true },
       },
       {
         name: "create_flexible_asset",
@@ -3129,6 +3161,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           client,
           args as Record<string, unknown> | undefined,
           process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
+          process.env.ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS
+        );
+
+      case "list_domains":
+        return listDomains(client, args as Record<string, unknown> | undefined);
+
+      case "update_asset_domains":
+        return updateAssetDomains(
+          client,
+          args as Record<string, unknown> | undefined,
+          process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
+          process.env[DOMAIN_TYPES_ENV],
           process.env.ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS
         );
 

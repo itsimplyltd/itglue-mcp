@@ -9,7 +9,10 @@
 
 export const FA_ALLOWED_KINDS = ["Text", "Textbox", "Number", "Date", "Select", "Checkbox"] as const;
 
+import { BLOCKED_VALUES_ENV, blockedValueProblem } from "./blocked-values.js";
 import { readConfirm } from "./confirm-flag.js";
+import { describeAfterRejection, isClientRejection, shortValue, type AfterRejection, type Difference } from "./rejected-write.js";
+import { rawDocIsRestricted } from "./restricted.js";
 import { cardFor, change as cardChange, doneCard, type ChangeCard } from "./write-card.js";
 
 export interface RawResource {
@@ -41,6 +44,28 @@ export interface FieldDef {
   order: number | null;
   /** Parsed Select options; empty when none are defined or the kind is not Select. */
   options: string[];
+  /** What a Tag field links to ("tag-type" attribute, e.g. "Domains"); null when not reported. */
+  tagType?: string | null;
+}
+
+/** What a tag-planning tool gets to work with: the record as read, already past the restriction and type gates. */
+export interface TagPlanContext {
+  organizationId: string | null;
+  fields: FieldDef[];
+  traits: Record<string, unknown>;
+}
+
+/** A change to ONE Tag field, worked out by the server (never raw ids from the caller). */
+export interface TagPlan {
+  key: string;
+  ids: (string | number)[];
+  /** Readable values for the preview, instead of bare ids. */
+  before: string[];
+  after: string[];
+  warnings: string[];
+  /** The producing tool's own arguments, for the card's Confirm button. */
+  confirmArgs: Record<string, unknown>;
+  noop: boolean;
 }
 
 export interface Snapshot {
@@ -129,8 +154,9 @@ export function norm(kind: string, v: unknown): unknown {
     return Number.isFinite(n) ? n : String(v);
   }
   if (kind === "Tag") {
+    // IT Glue returns an unlinked Tag field as an empty list or not at all; both mean "nothing linked".
     const arr = Array.isArray(v) ? v : [v];
-    return arr.map(String).sort();
+    return arr.length === 0 ? null : arr.map(String).sort();
   }
   return String(v);
 }
@@ -219,21 +245,61 @@ export async function readFields(client: RawClient, typeId: string): Promise<Fie
     label: String(r.attributes?.["name"] ?? ""),
     order: typeof r.attributes?.["order"] === "number" ? (r.attributes["order"] as number) : null,
     options: String(r.attributes?.["kind"] ?? "") === "Select" ? selectOptionsFromAttributes(r.attributes) : [],
+    tagType: typeof r.attributes?.["tag-type"] === "string" ? (r.attributes["tag-type"] as string) : null,
   }));
+}
+
+/** Required fields that would still be empty in the full trait set. IT Glue refuses a write that leaves one empty. */
+function emptyRequiredFields(fields: FieldDef[], sent: Record<string, unknown>): FieldDef[] {
+  return fields.filter((f) => {
+    if (!f.required || f.kind === "Header" || f.kind === "Checkbox") return false;
+    const v = sent[f.nameKey];
+    return v === undefined || v === null || (typeof v === "string" && v.trim() === "") || (Array.isArray(v) && v.length === 0);
+  });
+}
+
+/** Fields that differ between two snapshots. Password ids are never shown. */
+function traitDifferences(fields: FieldDef[], before: Snapshot, after: Snapshot, requested: Record<string, unknown>): Difference[] {
+  const kinds = new Map(fields.map((f) => [f.nameKey, f.kind]));
+  const comparable = (kind: string, v: unknown): unknown => {
+    if (kind !== "Tag" || v === null || v === undefined) return norm(kind, v);
+    const ids = tagReadToWrite(v);
+    return ids === null ? v : norm(kind, ids);
+  };
+  const out: Difference[] = [];
+  const count = (text: string) => out.push({ text, kind: "other" });
+  for (const k of new Set([...Object.keys(before.traits), ...Object.keys(after.traits)])) {
+    const kind = kinds.get(k) ?? "";
+    const was = isPlainObject(before.traits[k]) && kind !== "Tag" ? JSON.stringify(before.traits[k]) : before.traits[k];
+    const now = isPlainObject(after.traits[k]) && kind !== "Tag" ? JSON.stringify(after.traits[k]) : after.traits[k];
+    const a = comparable(kind, was);
+    const b = comparable(kind, now);
+    if (JSON.stringify(a) === JSON.stringify(b)) continue;
+    out.push({
+      text: kind === "Password" ? `${k}: password link changed` : `${k}: was ${shortValue(a)}, now ${shortValue(b)}`,
+      kind: !(k in requested) ? "other" : JSON.stringify(b) === JSON.stringify(norm(kind, requested[k])) ? "applied" : "altered",
+    });
+  }
+  if (after.relatedItems !== before.relatedItems) count(`related items count ${before.relatedItems} -> ${after.relatedItems}`);
+  if (after.passwords !== before.passwords) count(`passwords count ${before.passwords} -> ${after.passwords}`);
+  return out;
 }
 
 export async function updateFlexibleAsset(
   client: RawClient,
   args: Record<string, unknown> | undefined,
   writableTypeIdsEnv: string | undefined,
-  passwordPassthroughTypeIdsEnv?: string
+  passwordPassthroughTypeIdsEnv?: string,
+  /** Server-side only: works out one Tag change instead of taking traits from the caller. */
+  planTag?: (ctx: TagPlanContext) => Promise<TagPlan | ToolResult>
 ): Promise<ToolResult> {
   const idStr = String(args?.["id"] ?? "");
   if (!/^[1-9]\d*$/.test(idStr)) return fail("id must be a positive integer");
-  const requested = args?.["traits"];
-  if (!isPlainObject(requested) || Object.keys(requested).length === 0) {
+  const supplied = planTag ? {} : args?.["traits"];
+  if (!isPlainObject(supplied) || (!planTag && Object.keys(supplied).length === 0)) {
     return fail("traits must be a non-empty object of trait name-key -> value");
   }
+  let requested: Record<string, unknown> = supplied;
   const flag = readConfirm(args);
   if (flag.error) return fail(flag.error);
   const confirm = flag.confirm;
@@ -283,6 +349,18 @@ export async function updateFlexibleAsset(
     const problem = validateValue(f, value) ?? checkSelectOption(f, value);
     if (problem) return fail(`${problem}. Nothing was written.`);
     if (unvalidatedSelect(f, value)) unvalidated.push(key);
+  }
+
+  const blocked = blockedValueProblem(process.env[BLOCKED_VALUES_ENV], before.typeId, byKey.keys(), requested);
+  if (blocked) return fail(`${blocked}. Nothing was written.`);
+
+  let plan: TagPlan | null = null;
+  if (planTag) {
+    const org = idOf(rawRes?.attributes?.["organization-id"]);
+    const planned = await planTag({ organizationId: org === null ? null : String(org), fields, traits: before.traits });
+    if ("content" in planned) return planned;
+    plan = planned;
+    requested = { [plan.key]: plan.ids };
   }
 
   // 5. Build the full trait set from the current raw values.
@@ -339,19 +417,29 @@ export async function updateFlexibleAsset(
   const sent: Record<string, unknown> = { ...full };
   for (const [k, v] of Object.entries(requested)) sent[k] = v;
 
-  const changes = Object.keys(requested).map((k) => ({
-    key: k,
-    before: k in before.traits ? before.traits[k] : null,
-    after: requested[k],
-  }));
+  const empty = emptyRequiredFields(fields, sent);
+  if (empty.length > 0) {
+    return fail(
+      `required field(s) ${empty.map((f) => `"${f.nameKey}"${f.label ? ` (${f.label})` : ""}`).join(", ")} would be empty on this record, and IT Glue refuses to save it that way. Fill ${empty.length === 1 ? "it" : "them"} in first; if this tool cannot set ${empty.length === 1 ? "it" : "them"}, do it in IT Glue. Nothing was written.`
+    );
+  }
+
+  const changes = plan
+    ? [{ key: plan.key, before: plan.before as unknown, after: plan.after as unknown }]
+    : Object.keys(requested).map((k) => ({
+        key: k,
+        before: k in before.traits ? before.traits[k] : null,
+        after: requested[k],
+      }));
+  const planNotes = plan && plan.warnings.length > 0 ? { warnings: plan.warnings } : {};
   const untouched = Object.keys(full).filter((k) => !(k in requested) && !passwordKeys.includes(k));
-  const passwordNotes = passwordKeys.map((k) => `${k}: passed through unchanged (id only)`);
+  const passwordNotes = passwordKeys.map((k) => `${k}: link resent; the password value was not checked`);
 
   const baseCard = (confirmArgs: Record<string, unknown> | null): ChangeCard =>
     cardFor(
       "update", "flexible asset", before.name, before.url,
       changes.map((c) => cardChange(c.key, c.before, c.after)),
-      unvalidated.length > 0 ? [unvalidatedSelectOutput(unvalidated).warning as string] : [],
+      [...(plan?.warnings ?? []), ...(unvalidated.length > 0 ? [unvalidatedSelectOutput(unvalidated).warning as string] : [])],
       confirmArgs
     );
 
@@ -369,11 +457,15 @@ export async function updateFlexibleAsset(
       passwordTraits: passwordNotes,
       relatedItems: before.relatedItems,
       passwords: before.passwords,
+      ...planNotes,
       ...unvalidatedSelectOutput(unvalidated),
-      note: "Nothing was written. IT Glue replaces all traits on PATCH, so the untouched keys are resent. Call again with confirm=true (and expected_updated_at set to updated_at above, which is required) to write.",
-      _card: baseCard({ id: idStr, traits: requested, confirm: true, expected_updated_at: before.updatedAt }),
+      note: plan?.noop ? "Nothing was written, and nothing would change." : "Nothing was written. IT Glue replaces all traits on PATCH, so the untouched keys are resent. Call again with confirm=true (and expected_updated_at set to updated_at above, which is required) to write.",
+      _card: baseCard(
+        plan?.noop ? null : { id: idStr, ...(plan ? plan.confirmArgs : { traits: requested }), confirm: true, expected_updated_at: before.updatedAt }
+      ),
     });
   }
+  if (plan?.noop) return fail("nothing would change; nothing was written");
 
   // 7. Re-check updated-at just before writing.
   const recheck = snapshot(await client.getRaw(`/flexible_assets/${idStr}`));
@@ -394,10 +486,16 @@ export async function updateFlexibleAsset(
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    const rejected = /\(4\d\d\)/.test(msg);
-    return fail(
-      `IT Glue rejected the PATCH: ${msg}. ${rejected ? "IT Glue rejects the whole request on a 4xx, so nothing was written." : "The outcome is unknown; re-read the record before retrying."}`
-    );
+    let state = "The outcome is unknown; re-read the record before retrying.";
+    if (isClientRejection(e)) {
+      let found: AfterRejection = "unreadable";
+      try {
+        const now = await client.getRaw(`/flexible_assets/${idStr}`, { include: INCLUDE });
+        found = rawDocIsRestricted(now) ? "restricted" : traitDifferences(fields, before, snapshot(now), requested);
+      } catch { /* stays unreadable */ }
+      state = describeAfterRejection(found);
+    }
+    return fail(`IT Glue rejected the PATCH: ${msg}. ${state}`);
   }
 
   // 8. Verify with a fresh raw read.
@@ -467,6 +565,7 @@ export async function updateFlexibleAsset(
     changes,
     untouchedKeysResent: untouched,
     passwordTraits: passwordNotes,
+    ...planNotes,
     verification,
     ...unvalidatedSelectOutput(unvalidated),
     _card: doneC,
