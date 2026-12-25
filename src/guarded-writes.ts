@@ -16,7 +16,7 @@ import { PREVIEW_TOKEN_TTL_SECONDS, tokenKey } from "./flexible-asset-create.js"
 import { fail, isPlainObject, ok, type RawClient, type RawDoc, type RawResource, type ToolResult } from "./flexible-asset-update.js";
 import { detectConfigSync, readConfigurationRaw } from "./configuration-sync.js";
 import { isConfirm, readConfirm } from "./confirm-flag.js";
-import { attributeDifferences, describeAfterRejection, isClientRejection, REFUSED_CREATE_NOTE, type AfterRejection } from "./rejected-write.js";
+import { attributeDifferences, describeAfterRejection, isClientRejection, REFUSED_CREATE_NOTE, type ActionCheck, type AfterRejection } from "./rejected-write.js";
 import { consumePreviewToken } from "./token-replay.js";
 import { parentRestrictionRefusal, RESTRICTED_MESSAGE } from "./restricted.js";
 import {
@@ -202,16 +202,23 @@ async function runExisting(spec: ExistingSpec): Promise<ToolResult> {
     await spec.write();
   } catch (e) {
     let state: AfterRejection = "unreadable";
+    let check: ActionCheck = "notMet";
     if (isClientRejection(e)) {
       try {
         const now = await spec.read();
         const wanted = new Map(plan.changes.map((c) => [c.field.replace(/_/g, "-"), c.after]));
         state = now.attrs["restricted"] === true
           ? "restricted"
-          : attributeDifferences(before.attrs, now.attrs, (k, v) => wanted.has(k) && fmtValue(v) === wanted.get(k));
+          : attributeDifferences(before.attrs, now.attrs, (k, v) =>
+              !wanted.has(k) ? "other" : fmtValue(v) === wanted.get(k) ? "applied" : "altered");
+        // A delete that is still readable was not carried out; every other action has its own check.
+        if (spec.action !== "delete" && state !== "restricted") {
+          if (spec.verify(before, before)?.length) check = spec.verify(before, now)?.length === 0 ? "met" : "notMet";
+          else check = "blind";
+        }
       } catch { /* stays unreadable */ }
     }
-    return writeError("write", e, describeAfterRejection(state));
+    return writeError("write", e, describeAfterRejection(state, check));
   }
 
   let after: Snap | null = null;

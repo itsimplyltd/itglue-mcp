@@ -266,7 +266,7 @@ function traitDifferences(fields: FieldDef[], before: Snapshot, after: Snapshot,
     return ids === null ? v : norm(kind, ids);
   };
   const out: Difference[] = [];
-  const count = (text: string) => out.push({ text, requested: false });
+  const count = (text: string) => out.push({ text, kind: "other" });
   for (const k of new Set([...Object.keys(before.traits), ...Object.keys(after.traits)])) {
     const kind = kinds.get(k) ?? "";
     const was = isPlainObject(before.traits[k]) && kind !== "Tag" ? JSON.stringify(before.traits[k]) : before.traits[k];
@@ -276,7 +276,7 @@ function traitDifferences(fields: FieldDef[], before: Snapshot, after: Snapshot,
     if (JSON.stringify(a) === JSON.stringify(b)) continue;
     out.push({
       text: kind === "Password" ? `${k}: password link changed` : `${k}: was ${shortValue(a)}, now ${shortValue(b)}`,
-      requested: k in requested && JSON.stringify(b) === JSON.stringify(norm(kind, requested[k])),
+      kind: !(k in requested) ? "other" : JSON.stringify(b) === JSON.stringify(norm(kind, requested[k])) ? "applied" : "altered",
     });
   }
   if (after.relatedItems !== before.relatedItems) count(`related items count ${before.relatedItems} -> ${after.relatedItems}`);
@@ -429,7 +429,7 @@ export async function updateFlexibleAsset(
       }));
   const planNotes = plan && plan.warnings.length > 0 ? { warnings: plan.warnings } : {};
   const untouched = Object.keys(full).filter((k) => !(k in requested) && !passwordKeys.includes(k));
-  const passwordNotes = passwordKeys.map((k) => `${k}: passed through unchanged (id only)`);
+  const passwordNotes = passwordKeys.map((k) => `${k}: link resent; the password value was not checked`);
 
   const baseCard = (confirmArgs: Record<string, unknown> | null): ChangeCard =>
     cardFor(

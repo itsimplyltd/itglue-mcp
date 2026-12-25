@@ -244,7 +244,6 @@ describe("refused and verified writes (update_flexible_asset)", () => {
     install({ gets: [asset(BASE), asset(BASE), asset({ ...BASE, "email-servers": tag("Configurations", [8, "x"]) }, T2)], patchStatus: 422 });
     const t = (await edit({ add: ["b.example"], ...GO })).text;
     expect(t).not.toContain("PARTLY APPLIED");
-    expect(t).toContain("holds none of the requested changes");
     expect(t).toContain('possibly by someone else: email-servers: was ["9"], now ["8"]');
   });
   it("recognises a requested domain link that landed despite the refusal", async () => {
@@ -309,6 +308,11 @@ describe("refused writes on the shared existing-record path (update_location)", 
     const t = await refused(loc({ city: "New", notes: "other" }));
     expect(t).toContain('requested value: city: was "Old", now "New".');
     expect(t).toContain('possibly by someone else: notes: was "n", now "other"');
+  });
+  it("calls a requested field with another value a requested field, not someone else's edit", async () => {
+    const t = await refused(loc({ city: "NEW" }));
+    expect(t).toContain('not to exactly the requested value: city: was "Old", now "NEW"');
+    expect(t).not.toContain("someone else");
   });
   it("does not count a moved updated-at on its own", async () => {
     const t = await refused(loc({}, T2));

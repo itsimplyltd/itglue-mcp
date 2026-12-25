@@ -22,9 +22,16 @@ export function shortValue(v: unknown): string {
 
 export interface Difference {
   text: string;
-  /** True when this field was in the request AND now holds the value that was requested. */
-  requested: boolean;
+  /** applied: requested, and now holds that value. altered: requested, but holds another value. other: not requested. */
+  kind: "applied" | "altered" | "other";
 }
+
+/**
+ * What the action's own check says about the re-read:
+ * met: it failed before the write and passes now. notMet: it still fails.
+ * blind: it already passed before the write (or cannot tell), so it proves nothing either way.
+ */
+export type ActionCheck = "met" | "notMet" | "blind";
 
 /** What the re-read after a refusal showed. "restricted" and "unreadable" never carry any value. */
 export type AfterRejection = Difference[] | "restricted" | "unreadable";
@@ -34,9 +41,9 @@ const listed = (d: Difference[]) =>
 
 /**
  * Says only what the comparison shows. It cannot tell who changed a field, so a requested value that
- * is now present is "possibly applied", and any other difference may be someone else's edit.
+ * is now present is "possibly applied", and a field nobody requested may be someone else's edit.
  */
-export function describeAfterRejection(after: AfterRejection): string {
+export function describeAfterRejection(after: AfterRejection, check: ActionCheck = "notMet"): string {
   if (after === "restricted") {
     return `${RESTRICTED_MESSAGE} It became restricted during this call, so the outcome is unknown; check the record in IT Glue.`;
   }
@@ -44,32 +51,40 @@ export function describeAfterRejection(after: AfterRejection): string {
     return "The record could not be re-read, so the outcome is unknown: IT Glue can apply part of a request it refuses. Check the record before retrying.";
   }
   if (after.length === 0) {
+    if (check === "blind") {
+      return "The fields this tool can read are unchanged, but they would look the same either way, so the outcome is unknown. Check the record before retrying.";
+    }
     return "The record was re-read and is unchanged, so nothing was written.";
   }
-  const applied = after.filter((d) => d.requested);
-  const other = after.filter((d) => !d.requested);
+  const tail = "Check the record before retrying; its updated_at may not have moved.";
+  const applied = after.filter((d) => d.kind === "applied");
+  // No field could be matched by value (archive and publish list none, long text is shortened).
+  if (check === "met" && applied.length === 0) {
+    return `POSSIBLY APPLIED: the record now shows the requested change, although IT Glue refused it. Changed since the read before the write: ${listed(after)}. ${tail}`;
+  }
+  const altered = after.filter((d) => d.kind === "altered");
+  const other = after.filter((d) => d.kind === "other");
   return [
-    applied.length > 0
-      ? `POSSIBLY PARTLY APPLIED: these fields now hold the requested value: ${listed(applied)}.`
-      : "The record was re-read and holds none of the requested changes.",
+    applied.length > 0 ? `POSSIBLY PARTLY APPLIED: these fields now hold the requested value: ${listed(applied)}.` : "",
+    altered.length > 0 ? `Requested fields that changed, but not to exactly the requested value: ${listed(altered)}.` : "",
     other.length > 0 ? `Also changed since the read before the write, possibly by someone else: ${listed(other)}.` : "",
-    "Check the record before retrying; its updated_at may not have moved.",
+    tail,
   ].filter(Boolean).join(" ");
 }
 
 /**
  * Fields that differ between two raw attribute sets, ignoring updated-at (on its own it says nothing
- * about which field changed). `isRequested` decides whether a new value is the one that was asked for.
+ * about which field changed). `kindOf` says how a changed field relates to the request.
  */
 export function attributeDifferences(
   before: Record<string, unknown>,
   after: Record<string, unknown>,
-  isRequested: (key: string, now: unknown) => boolean
+  kindOf: (key: string, now: unknown) => Difference["kind"]
 ): Difference[] {
   const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => k !== "updated-at");
   return keys
     .filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null))
-    .map((k) => ({ text: `${k}: was ${shortValue(before[k])}, now ${shortValue(after[k])}`, requested: isRequested(k, after[k]) }));
+    .map((k) => ({ text: `${k}: was ${shortValue(before[k])}, now ${shortValue(after[k])}`, kind: kindOf(k, after[k]) }));
 }
 
 export const REFUSED_CREATE_NOTE =
