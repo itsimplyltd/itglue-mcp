@@ -10,7 +10,8 @@
 export const FA_ALLOWED_KINDS = ["Text", "Textbox", "Number", "Date", "Select", "Checkbox"] as const;
 
 import { readConfirm } from "./confirm-flag.js";
-import { describeAfterRejection, isClientRejection, shortValue } from "./rejected-write.js";
+import { describeAfterRejection, isClientRejection, shortValue, type AfterRejection, type Difference } from "./rejected-write.js";
+import { rawDocIsRestricted } from "./restricted.js";
 import { cardFor, change as cardChange, doneCard, type ChangeCard } from "./write-card.js";
 
 export interface RawResource {
@@ -257,14 +258,15 @@ function emptyRequiredFields(fields: FieldDef[], sent: Record<string, unknown>):
 }
 
 /** Fields that differ between two snapshots. Password ids are never shown. */
-function traitDifferences(fields: FieldDef[], before: Snapshot, after: Snapshot): string[] {
+function traitDifferences(fields: FieldDef[], before: Snapshot, after: Snapshot, requested: Record<string, unknown>): Difference[] {
   const kinds = new Map(fields.map((f) => [f.nameKey, f.kind]));
   const comparable = (kind: string, v: unknown): unknown => {
     if (kind !== "Tag" || v === null || v === undefined) return norm(kind, v);
     const ids = tagReadToWrite(v);
     return ids === null ? v : norm(kind, ids);
   };
-  const out: string[] = [];
+  const out: Difference[] = [];
+  const count = (text: string) => out.push({ text, requested: false });
   for (const k of new Set([...Object.keys(before.traits), ...Object.keys(after.traits)])) {
     const kind = kinds.get(k) ?? "";
     const was = isPlainObject(before.traits[k]) && kind !== "Tag" ? JSON.stringify(before.traits[k]) : before.traits[k];
@@ -272,10 +274,13 @@ function traitDifferences(fields: FieldDef[], before: Snapshot, after: Snapshot)
     const a = comparable(kind, was);
     const b = comparable(kind, now);
     if (JSON.stringify(a) === JSON.stringify(b)) continue;
-    out.push(kind === "Password" ? `${k}: password link changed` : `${k}: was ${shortValue(a)}, now ${shortValue(b)}`);
+    out.push({
+      text: kind === "Password" ? `${k}: password link changed` : `${k}: was ${shortValue(a)}, now ${shortValue(b)}`,
+      requested: k in requested && JSON.stringify(b) === JSON.stringify(norm(kind, requested[k])),
+    });
   }
-  if (after.relatedItems !== before.relatedItems) out.push(`related items count ${before.relatedItems} -> ${after.relatedItems}`);
-  if (after.passwords !== before.passwords) out.push(`passwords count ${before.passwords} -> ${after.passwords}`);
+  if (after.relatedItems !== before.relatedItems) count(`related items count ${before.relatedItems} -> ${after.relatedItems}`);
+  if (after.passwords !== before.passwords) count(`passwords count ${before.passwords} -> ${after.passwords}`);
   return out;
 }
 
@@ -411,7 +416,7 @@ export async function updateFlexibleAsset(
   const empty = emptyRequiredFields(fields, sent);
   if (empty.length > 0) {
     return fail(
-      `required field(s) ${empty.map((f) => `"${f.nameKey}"${f.label ? ` (${f.label})` : ""}`).join(", ")} would be empty on this record, and IT Glue refuses to save it that way. Fill ${empty.length === 1 ? "it" : "them"} in first. Nothing was written.`
+      `required field(s) ${empty.map((f) => `"${f.nameKey}"${f.label ? ` (${f.label})` : ""}`).join(", ")} would be empty on this record, and IT Glue refuses to save it that way. Fill ${empty.length === 1 ? "it" : "them"} in first; if this tool cannot set ${empty.length === 1 ? "it" : "them"}, do it in IT Glue. Nothing was written.`
     );
   }
 
@@ -479,11 +484,12 @@ export async function updateFlexibleAsset(
     const msg = e instanceof Error ? e.message : String(e);
     let state = "The outcome is unknown; re-read the record before retrying.";
     if (isClientRejection(e)) {
-      let differences: string[] | null = null;
+      let found: AfterRejection = "unreadable";
       try {
-        differences = traitDifferences(fields, before, snapshot(await client.getRaw(`/flexible_assets/${idStr}`, { include: INCLUDE })));
-      } catch { /* unknown outcome */ }
-      state = describeAfterRejection(differences);
+        const now = await client.getRaw(`/flexible_assets/${idStr}`, { include: INCLUDE });
+        found = rawDocIsRestricted(now) ? "restricted" : traitDifferences(fields, before, snapshot(now), requested);
+      } catch { /* stays unreadable */ }
+      state = describeAfterRejection(found);
     }
     return fail(`IT Glue rejected the PATCH: ${msg}. ${state}`);
   }

@@ -16,7 +16,7 @@ import { PREVIEW_TOKEN_TTL_SECONDS, tokenKey } from "./flexible-asset-create.js"
 import { fail, isPlainObject, ok, type RawClient, type RawDoc, type RawResource, type ToolResult } from "./flexible-asset-update.js";
 import { detectConfigSync, readConfigurationRaw } from "./configuration-sync.js";
 import { isConfirm, readConfirm } from "./confirm-flag.js";
-import { attributeDifferences, describeAfterRejection, isClientRejection, REFUSED_CREATE_NOTE } from "./rejected-write.js";
+import { attributeDifferences, describeAfterRejection, isClientRejection, REFUSED_CREATE_NOTE, type AfterRejection } from "./rejected-write.js";
 import { consumePreviewToken } from "./token-replay.js";
 import { parentRestrictionRefusal, RESTRICTED_MESSAGE } from "./restricted.js";
 import {
@@ -27,6 +27,7 @@ import {
   type CardAction,
   type CardChange,
   type ChangeCard,
+  fmtValue,
 } from "./write-card.js";
 
 export interface WriteClient extends RawClient {
@@ -200,13 +201,17 @@ async function runExisting(spec: ExistingSpec): Promise<ToolResult> {
   try {
     await spec.write();
   } catch (e) {
-    let differences: string[] | null = null;
+    let state: AfterRejection = "unreadable";
     if (isClientRejection(e)) {
       try {
-        differences = attributeDifferences(before.attrs, (await spec.read()).attrs);
-      } catch { /* unknown outcome */ }
+        const now = await spec.read();
+        const wanted = new Map(plan.changes.map((c) => [c.field.replace(/_/g, "-"), c.after]));
+        state = now.attrs["restricted"] === true
+          ? "restricted"
+          : attributeDifferences(before.attrs, now.attrs, (k, v) => wanted.has(k) && fmtValue(v) === wanted.get(k));
+      } catch { /* stays unreadable */ }
     }
-    return writeError("write", e, describeAfterRejection(differences));
+    return writeError("write", e, describeAfterRejection(state));
   }
 
   let after: Snap | null = null;

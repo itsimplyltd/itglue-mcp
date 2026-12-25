@@ -98,6 +98,14 @@ describe("list_domains", () => {
     install({ gets: [], domainPages: [{ data: [domain(1, "a.example")], meta: { "next-page": 2 } }, { data: [domain(2, "b.example")], meta: { "next-page": null } }] });
     expect(JSON.parse((await call("list_domains", { organization_id: ORG })).text).count).toBe(2);
   });
+  it("says so when rows are left out because they name no organisation or another one", async () => {
+    install({ gets: [], domains: [domain(1, "a.example", { "organization-id": undefined }), domain(2, "other.example", { "organization-id": 56 })] });
+    const r = await call("list_domains", { organization_id: ORG });
+    const body = JSON.parse(r.text);
+    expect(body).toMatchObject({ count: 0, _dropped_rows: 2 });
+    expect(body.warning).toContain("INCOMPLETE");
+    expect(r.text).not.toContain("other.example");
+  });
   it("hides restricted domains and says how many", async () => {
     install({ gets: [], domains: [domain(1, "a.example"), domain(2, "secret.example", { restricted: true })] });
     const r = await call("list_domains", { organization_id: ORG });
@@ -168,7 +176,9 @@ describe("update_asset_domains", () => {
 
   it("never links a row that belongs to another organisation", async () => {
     install({ gets: [asset(BASE)], domains: [domain(2, "b.example", { "organization-id": 56 })] });
-    expect((await edit({ add: ["b.example"], ...GO })).text).toContain("not in this organisation's");
+    const t = (await edit({ add: ["b.example"], ...GO })).text;
+    expect(t).toContain("not in this organisation's");
+    expect(t).toContain("1 row(s) IT Glue returned were left out");
     expect(patches()).toHaveLength(0);
   });
 
@@ -226,9 +236,27 @@ describe("refused and verified writes (update_flexible_asset)", () => {
     install({ gets: [asset(BASE), asset(BASE), asset({ ...BASE, notes: "new" })], patchStatus: 422 });
     const r = await upd();
     expect(r.error).toBe(true);
-    expect(r.text).toContain("PARTLY APPLIED");
-    expect(r.text).toContain('notes: was null, now "new"');
+    expect(r.text).toContain('POSSIBLY PARTLY APPLIED: these fields now hold the requested value: notes: was null, now "new".');
+    expect(r.text).not.toContain("Also changed");
     expect(r.text).not.toContain("nothing was written");
+  });
+  it("does not claim someone else's change was applied by the refused request", async () => {
+    install({ gets: [asset(BASE), asset(BASE), asset({ ...BASE, "email-servers": tag("Configurations", [8, "x"]) }, T2)], patchStatus: 422 });
+    const t = (await edit({ add: ["b.example"], ...GO })).text;
+    expect(t).not.toContain("PARTLY APPLIED");
+    expect(t).toContain("holds none of the requested changes");
+    expect(t).toContain('possibly by someone else: email-servers: was ["9"], now ["8"]');
+  });
+  it("recognises a requested domain link that landed despite the refusal", async () => {
+    install({ gets: [asset(BASE), asset(BASE), asset({ ...BASE, "domain-s": tag("Domains", A, B) })], patchStatus: 422 });
+    expect((await edit({ add: ["b.example"], ...GO })).text).toContain("requested value: domain-s");
+  });
+  it("shows no values when the record became restricted during a refused write", async () => {
+    install({ gets: [asset(BASE), asset(BASE), asset({ ...BASE, notes: "PRIVATE" }, T1, { restricted: true })], patchStatus: 422 });
+    const t = (await upd()).text;
+    expect(t).toContain("restricted");
+    expect(t).toContain("outcome is unknown");
+    expect(t).not.toContain("PRIVATE");
   });
   it("says nothing was written only after a re-read shows no change", async () => {
     install({ gets: [asset(BASE)], patchStatus: 422 });
@@ -264,5 +292,31 @@ describe("refused and verified writes (update_flexible_asset)", () => {
   it("allows the request itself to fill the empty required field", async () => {
     install({ gets: [asset({ ...BASE, type: undefined })] });
     expect((await call("update_flexible_asset", { id: 700, traits: { type: "Cloud" } })).error).toBe(false);
+  });
+});
+
+describe("refused writes on the shared existing-record path (update_location)", () => {
+  const loc = (attributes: Record<string, unknown>, updatedAt = T1) => ({ data: { id: "5", type: "locations", attributes: { "organization-id": 55, name: "HQ", city: "Old", notes: "n", "updated-at": updatedAt, ...attributes } } });
+  async function refused(after: unknown) {
+    let patched = false;
+    mockFetch.mockImplementation((_u: string, init: RequestInit = {}) => {
+      if (init.method === "PATCH") { patched = true; return resp({ errors: [{ title: "Unprocessable" }] }, 422); }
+      return resp(patched ? after : loc({}));
+    });
+    return (await call("update_location", { organization_id: 55, id: 5, city: "New", ...GO })).text;
+  }
+  it("separates the requested value from another change", async () => {
+    const t = await refused(loc({ city: "New", notes: "other" }));
+    expect(t).toContain('requested value: city: was "Old", now "New".');
+    expect(t).toContain('possibly by someone else: notes: was "n", now "other"');
+  });
+  it("does not count a moved updated-at on its own", async () => {
+    const t = await refused(loc({}, T2));
+    expect(t).toContain("is unchanged, so nothing was written");
+  });
+  it("shows no values when the record became restricted", async () => {
+    const t = await refused(loc({ notes: "PRIVATE", restricted: true }));
+    expect(t).toContain("outcome is unknown");
+    expect(t).not.toContain("PRIVATE");
   });
 });

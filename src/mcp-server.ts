@@ -2110,7 +2110,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
           },
           required: ["id"],
         },
-        annotations: { readOnlyHint: false, destructiveHint: false },
+        annotations: { readOnlyHint: false, destructiveHint: true },
       },
       {
         name: "create_flexible_asset",

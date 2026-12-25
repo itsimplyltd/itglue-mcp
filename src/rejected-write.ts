@@ -6,6 +6,8 @@
  * re-read and compared with the read taken before the write, and only that comparison is reported.
  */
 
+import { RESTRICTED_MESSAGE } from "./restricted.js";
+
 const MAX_FIELDS = 20;
 const MAX_VALUE = 200;
 
@@ -18,25 +20,56 @@ export function shortValue(v: unknown): string {
   return s.length > MAX_VALUE ? `${s.slice(0, MAX_VALUE)}...` : s;
 }
 
-/** `differences` = fields that differ from the read before the write; null = the re-read failed. */
-export function describeAfterRejection(differences: string[] | null): string {
-  if (differences === null) {
-    return "The record could not be re-read, so the outcome is unknown: IT Glue can apply part of a request it refuses. Check the record before retrying.";
-  }
-  if (differences.length === 0) {
-    return "The record was re-read and is unchanged, so nothing was written.";
-  }
-  const shown = differences.slice(0, MAX_FIELDS).join("; ");
-  const more = differences.length > MAX_FIELDS ? `; and ${differences.length - MAX_FIELDS} more` : "";
-  return `PARTLY APPLIED: the record was re-read and differs from before the write: ${shown}${more}. Check the record before retrying; its updated_at may not have moved.`;
+export interface Difference {
+  text: string;
+  /** True when this field was in the request AND now holds the value that was requested. */
+  requested: boolean;
 }
 
-/** Fields that differ between two raw attribute sets. */
-export function attributeDifferences(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
-  const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])];
+/** What the re-read after a refusal showed. "restricted" and "unreadable" never carry any value. */
+export type AfterRejection = Difference[] | "restricted" | "unreadable";
+
+const listed = (d: Difference[]) =>
+  d.slice(0, MAX_FIELDS).map((x) => x.text).join("; ") + (d.length > MAX_FIELDS ? `; and ${d.length - MAX_FIELDS} more` : "");
+
+/**
+ * Says only what the comparison shows. It cannot tell who changed a field, so a requested value that
+ * is now present is "possibly applied", and any other difference may be someone else's edit.
+ */
+export function describeAfterRejection(after: AfterRejection): string {
+  if (after === "restricted") {
+    return `${RESTRICTED_MESSAGE} It became restricted during this call, so the outcome is unknown; check the record in IT Glue.`;
+  }
+  if (after === "unreadable") {
+    return "The record could not be re-read, so the outcome is unknown: IT Glue can apply part of a request it refuses. Check the record before retrying.";
+  }
+  if (after.length === 0) {
+    return "The record was re-read and is unchanged, so nothing was written.";
+  }
+  const applied = after.filter((d) => d.requested);
+  const other = after.filter((d) => !d.requested);
+  return [
+    applied.length > 0
+      ? `POSSIBLY PARTLY APPLIED: these fields now hold the requested value: ${listed(applied)}.`
+      : "The record was re-read and holds none of the requested changes.",
+    other.length > 0 ? `Also changed since the read before the write, possibly by someone else: ${listed(other)}.` : "",
+    "Check the record before retrying; its updated_at may not have moved.",
+  ].filter(Boolean).join(" ");
+}
+
+/**
+ * Fields that differ between two raw attribute sets, ignoring updated-at (on its own it says nothing
+ * about which field changed). `isRequested` decides whether a new value is the one that was asked for.
+ */
+export function attributeDifferences(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  isRequested: (key: string, now: unknown) => boolean
+): Difference[] {
+  const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => k !== "updated-at");
   return keys
     .filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null))
-    .map((k) => `${k}: was ${shortValue(before[k])}, now ${shortValue(after[k])}`);
+    .map((k) => ({ text: `${k}: was ${shortValue(before[k])}, now ${shortValue(after[k])}`, requested: isRequested(k, after[k]) }));
 }
 
 export const REFUSED_CREATE_NOTE =

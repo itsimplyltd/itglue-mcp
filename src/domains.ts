@@ -27,7 +27,7 @@ interface Domain {
 const canon = (s: string) => s.trim().toLowerCase().replace(/\.$/, "");
 
 /** Every unrestricted domain of one organisation. Throws rather than return a partial list. */
-async function readDomains(client: RawClient, orgId: string): Promise<{ domains: Domain[]; hidden: number }> {
+async function readDomains(client: RawClient, orgId: string): Promise<{ domains: Domain[]; hidden: number; unattributed: number }> {
   const all: RawResource[] = [];
   for (let page = 1; ; page++) {
     const doc = await client.getRaw(`/organizations/${orgId}/relationships/domains`, { page: { size: PAGE_SIZE, number: page } });
@@ -41,6 +41,7 @@ async function readDomains(client: RawClient, orgId: string): Promise<{ domains:
   const visible = own.filter((r) => !isRestrictedItem(r));
   return {
     hidden: own.length - visible.length,
+    unattributed: all.length - own.length,
     domains: visible.map((r) => ({ id: String(r.id), name: String(r.attributes?.["name"] ?? ""), attributes: r.attributes ?? {} })),
   };
 }
@@ -48,7 +49,7 @@ async function readDomains(client: RawClient, orgId: string): Promise<{ domains:
 export async function listDomains(client: RawClient, args: Record<string, unknown> | undefined): Promise<ToolResult> {
   const org = String(args?.["organization_id"] ?? "");
   if (!/^[1-9]\d*$/.test(org)) return fail("organization_id must be a positive integer");
-  const { domains, hidden } = await readDomains(client, org);
+  const { domains, hidden, unattributed } = await readDomains(client, org);
   return ok({
     organization_id: org,
     count: domains.length,
@@ -63,6 +64,9 @@ export async function listDomains(client: RawClient, args: Record<string, unknow
       }))
       .sort((a, b) => a.name.localeCompare(b.name)),
     ...(hidden > 0 ? { _hidden_restricted: hidden } : {}),
+    ...(unattributed > 0
+      ? { _dropped_rows: unattributed, warning: `INCOMPLETE: IT Glue returned ${unattributed} row(s) that are not marked as belonging to this organisation, so they were left out. Check the list in IT Glue.` }
+      : {}),
     note: "IT Glue's API can only list domains. Adding, changing or removing a domain itself has to be done in IT Glue.",
   });
 }
@@ -130,8 +134,9 @@ export async function updateAssetDomains(
     const toAdd: { id: string | number; name: string }[] = [];
     if (add.length > 0) {
       let domains: Domain[];
+      let unattributed: number;
       try {
-        ({ domains } = await readDomains(client, ctx.organizationId));
+        ({ domains, unattributed } = await readDomains(client, ctx.organizationId));
       } catch {
         return fail("this organisation's domains could not be read, so the names cannot be checked. Nothing was written.");
       }
@@ -148,7 +153,7 @@ export async function updateAssetDomains(
         else toAdd.push({ id: Number(id), name: hits[0].name });
       }
       if (missing.length > 0) {
-        return fail(`${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not in this organisation's IT Glue domain list. IT Glue's API cannot add domains: add ${missing.length === 1 ? "it" : "them"} in IT Glue first, then try again. Nothing was written.`);
+        return fail(`${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not in this organisation's IT Glue domain list, or not available through this connector.${unattributed > 0 ? ` (${unattributed} row(s) IT Glue returned were left out because they are not marked as belonging to this organisation.)` : ""} Check in IT Glue; its API cannot add domains, so a missing one has to be added there first. Nothing was written.`);
       }
     }
     for (const name of remove) {
