@@ -132,7 +132,8 @@ export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set<string>([
  * - create_location, update_location, create_document, create_document_section,
  *   update_document_section, delete_document_section, create_attachment,
  *   publish_document, archive_document, unarchive_document,
- *   archive_configuration, unarchive_configuration: preview and result bodies
+ *   archive_configuration, unarchive_configuration,
+ *   archive_flexible_asset, unarchive_flexible_asset: preview and result bodies
  *   include the stored record name and/or previous values, the server's
  *   response for the created record, and read-back mismatch values.
  */
@@ -159,6 +160,8 @@ const WRITE_TOOLS_WITH_STORED_TEXT: readonly string[] = [
   "unarchive_document",
   "archive_configuration",
   "unarchive_configuration",
+  "archive_flexible_asset",
+  "unarchive_flexible_asset",
 ];
 for (const tool of WRITE_TOOLS_WITH_STORED_TEXT) (UNTRUSTED_CONTENT_TOOLS as Set<string>).add(tool);
 

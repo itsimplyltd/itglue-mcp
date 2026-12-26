@@ -252,6 +252,42 @@ describe("update_flexible_asset", () => {
     expect(r.error).toBe(false);
   });
 
+  it.each([undefined, null, "text", []])("refuses a record whose traits are %j, which a write would delete", async (traits) => {
+    route([assetDoc(traits as unknown as Record<string, unknown>)]);
+    for (const extra of [{}, { confirm: true }]) {
+      const r = await call({ id: ASSET, traits: { notes: "n" }, ...extra });
+      expect(r.error).toBe(true);
+      expect(r.text).toContain("no readable traits");
+    }
+    expect(patches()).toHaveLength(0);
+  });
+
+  it.each(["Yes", 1, { a: 1 }])("refuses to resend a checkbox holding %j as a guess", async (managed) => {
+    route([assetDoc({ ...BASE_TRAITS, managed })]);
+    for (const extra of [{}, { confirm: true }]) {
+      const r = await call({ id: ASSET, traits: { notes: "n" }, ...extra });
+      expect(r.error).toBe(true);
+      expect(r.text).toContain("cannot be read as true or false");
+    }
+    expect(patches()).toHaveLength(0);
+  });
+
+  it("lets a write set a checkbox whose stored value cannot be read", async () => {
+    const traits = { ...BASE_TRAITS, managed: "Yes" };
+    route([assetDoc(traits), assetDoc(traits), assetDoc({ ...traits, managed: true }, { updatedAt: T2 })]);
+    const r = await call({ id: ASSET, traits: { managed: true }, confirm: true });
+    expect(r.error).toBe(false);
+    expect(JSON.parse((patches()[0][1] as RequestInit).body as string).data.attributes.traits.managed).toBe(true);
+  });
+
+  it.each([["true", true], ["false", false], ["", false], [false, false]])("reads a stored checkbox %j as %j", async (managed, want) => {
+    const traits = { ...BASE_TRAITS, managed };
+    route([assetDoc(traits), assetDoc(traits), assetDoc({ ...traits, notes: "n" }, { updatedAt: T2 })]);
+    const r = await call({ id: ASSET, traits: { notes: "n" }, confirm: true });
+    expect(r.error).toBe(false);
+    expect(JSON.parse((patches()[0][1] as RequestInit).body as string).data.attributes.traits.managed).toBe(want);
+  });
+
   it("accepts a number or numeric string and compares numerically on verify", async () => {
     const after = { ...BASE_TRAITS, seats: "7.0" };
     route([assetDoc(BASE_TRAITS), assetDoc(BASE_TRAITS), assetDoc(after, { updatedAt: T2 })]);

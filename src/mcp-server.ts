@@ -25,6 +25,7 @@ import { applyRestrictedFilter, parentRestrictionRefusal, rawDocIsRestricted, re
 import { invalidIdArgument, positiveIntId } from "./id-guard.js";
 import { listDomains, updateAssetDomains, DOMAIN_TYPES_ENV } from "./domains.js";
 import { linkSettingsFrom, updateAssetLinks } from "./asset-links.js";
+import { ARCHIVE_ORGS_ENV, archiveFlexibleAsset } from "./flexible-asset-archive.js";
 import { updateFlexibleAsset, type RawDoc, type ToolResult } from "./flexible-asset-update.js";
 import { createFlexibleAsset, CREATE_CLIENT_TYPES_ENV } from "./flexible-asset-create.js";
 import { getFlexibleAssetTypeFields } from "./flexible-asset-fields.js";
@@ -2097,6 +2098,50 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
         },
       },
       {
+        name: "archive_flexible_asset",
+        description:
+          "⚠ HIGH-IMPACT. Archives an IT Glue flexible asset (soft delete — hides it from normal " +
+          "views but keeps it recoverable). Use unarchive_flexible_asset to restore. " +
+          "IT Glue replaces all traits on PATCH, so every trait is resent with the change and re-read to verify it. " +
+          "Only for asset types in ITGLUE_FA_WRITABLE_TYPE_IDS and organisations in ITGLUE_FA_ARCHIVE_ORG_IDS. Refused for a record that is restricted, holds an Upload value, holds a Password value on a type not in ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS, or holds a value listed in ITGLUE_FA_BLOCKED_VALUES. Confirm with the user before invoking.",
+        annotations: {
+          title: "Archive flexible asset (reversible)",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: true,
+        },
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: ["string", "number"], description: "Flexible asset ID (positive integer)" },
+          },
+          required: ["id"],
+        },
+      },
+      {
+        name: "unarchive_flexible_asset",
+        description:
+          "⚠ HIGH-IMPACT. Restores a previously archived IT Glue flexible asset so it appears in " +
+          "normal views again. " +
+          "IT Glue replaces all traits on PATCH, so every trait is resent with the change and re-read to verify it. " +
+          "Only for asset types in ITGLUE_FA_WRITABLE_TYPE_IDS and organisations in ITGLUE_FA_ARCHIVE_ORG_IDS. Refused for a record that is restricted, holds an Upload value, holds a Password value on a type not in ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS, or holds a value listed in ITGLUE_FA_BLOCKED_VALUES. Confirm with the user before invoking.",
+        annotations: {
+          title: "Unarchive flexible asset (reversible)",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: true,
+        },
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: ["string", "number"], description: "Flexible asset ID (positive integer)" },
+          },
+          required: ["id"],
+        },
+      },
+      {
         name: "update_asset_domains",
         description:
           "Add domains to, or remove domains from, the domains field of a flexible asset (for example Domain(s) on Email, or Associated Domains on Microsoft 365), by domain name. PREVIEW BY DEFAULT: returns the domains before and after plus the record's updated_at, and writes nothing. To write, call again with the same arguments plus confirm=true AND expected_updated_at set to the preview's updated_at (required; refused if the record changed). Domains to add must already be in the same organisation's IT Glue domain list (see list_domains); IT Glue's API cannot create domains, so a missing one has to be added in IT Glue first. Refuses to leave the record with no domains. Only enabled for the asset types listed in ITGLUE_FA_DOMAIN_TYPE_IDS. Changes only the links on this record, never the domains themselves. Every other field is resent unchanged and the record is re-read to verify the write.",
@@ -3187,6 +3232,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
           process.env.ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS
         );
+
+      case "archive_flexible_asset":
+      case "unarchive_flexible_asset":
+        return archiveFlexibleAsset(client, args as Record<string, unknown> | undefined, name === "archive_flexible_asset", {
+          archiveOrgIds: process.env[ARCHIVE_ORGS_ENV],
+          writableTypeIds: process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
+          passwordPassthroughTypeIds: process.env.ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS,
+        });
 
       case "list_domains":
         return listDomains(client, args as Record<string, unknown> | undefined);

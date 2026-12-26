@@ -44,6 +44,8 @@ const KIND: Record<string, "existing" | "create"> = {
   update_location: "existing",
   archive_configuration: "existing",
   unarchive_configuration: "existing",
+  archive_flexible_asset: "existing",
+  unarchive_flexible_asset: "existing",
 };
 
 export function updateConfigurationTool(): ToolDef {

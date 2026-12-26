@@ -9,9 +9,9 @@
 
 export const FA_ALLOWED_KINDS = ["Text", "Textbox", "Number", "Date", "Select", "Checkbox"] as const;
 
-import { BLOCKED_VALUES_ENV, blockedValueProblem } from "./blocked-values.js";
+import { BLOCKED_VALUES_ENV, blockedValueProblem, heldBlockedValue } from "./blocked-values.js";
 import { readConfirm } from "./confirm-flag.js";
-import { describeAfterRejection, isClientRejection, shortValue, type AfterRejection, type Difference } from "./rejected-write.js";
+import { describeAfterRejection, isClientRejection, shortValue, type ActionCheck, type AfterRejection, type Difference } from "./rejected-write.js";
 import { rawDocIsRestricted } from "./restricted.js";
 import { cardFor, change as cardChange, doneCard, type ChangeCard } from "./write-card.js";
 
@@ -76,6 +76,28 @@ export interface TagPlan {
   /** The producing tool's own arguments, for the card's Confirm button. */
   confirmArgs: Record<string, unknown>;
   noop: boolean;
+}
+
+/** The record an archive or unarchive is about, once every refusal that applies to it has passed. */
+export interface ArchiveRecord {
+  typeId: string;
+  organizationId: string;
+  organizationName: string | null;
+  name: string | null;
+  archived: boolean;
+}
+
+/**
+ * Archiving or unarchiving a record. IT Glue has no endpoint for it on flexible assets: `archived`
+ * is an attribute on the same PATCH that replaces all traits, so it goes through updateFlexibleAsset.
+ */
+export interface ArchiveChange {
+  /** The value `archived` is to end up with. */
+  target: boolean;
+  /** Why records of this organisation may not be archived or unarchived, or null. */
+  organizationProblem: (organizationId: string | null) => string | null;
+  /** What to show about the change. Nothing here decides whether it is allowed. */
+  describe: (record: ArchiveRecord) => Promise<{ fields: Record<string, unknown>; summary: string; warnings: string[] }>;
 }
 
 export interface Snapshot {
@@ -306,18 +328,33 @@ function traitDifferences(fields: FieldDef[], before: Snapshot, after: Snapshot,
   return out;
 }
 
+const archivedOf = (doc: RawDoc): unknown => (Array.isArray(doc.data) ? doc.data[0] : doc.data)?.attributes?.["archived"];
+
+/** IT Glue accepted the archive or unarchive, but what it saved could not be read back. */
+function unverified(id: string, record: Record<string, unknown>, card: ChangeCard): ToolResult {
+  const message = "IT Glue accepted the change, but the record could not be re-read to verify it, so the outcome is unclear (an archived record may not be readable this way). Check the record in IT Glue, and do not retry.";
+  const done = doneCard(card, { written: true, verified: null, differences: [message], id });
+  return {
+    content: [{ type: "text", text: `WRITE SENT BUT NOT VERIFIED: ${message}\n${JSON.stringify({ written: true, ...record, verified: null, _card: done }, null, 2)}` }],
+    isError: true,
+  };
+}
+
 export async function updateFlexibleAsset(
   client: RawClient,
   args: Record<string, unknown> | undefined,
   writableTypeIdsEnv: string | undefined,
   passwordPassthroughTypeIdsEnv?: string,
   /** Server-side only: works out one Tag change instead of taking traits from the caller. */
-  planTag?: (ctx: TagPlanContext) => Promise<TagPlan | ToolResult>
+  planTag?: (ctx: TagPlanContext) => Promise<TagPlan | ToolResult>,
+  /** Server-side only: sets `archived` instead of changing traits. */
+  archive?: ArchiveChange
 ): Promise<ToolResult> {
   const idStr = String(args?.["id"] ?? "");
   if (!/^[1-9]\d*$/.test(idStr)) return fail("id must be a positive integer");
-  const supplied = planTag ? {} : args?.["traits"];
-  if (!isPlainObject(supplied) || (!planTag && Object.keys(supplied).length === 0)) {
+  const serverMade = planTag !== undefined || archive !== undefined;
+  const supplied = serverMade ? {} : args?.["traits"];
+  if (!isPlainObject(supplied) || (!serverMade && Object.keys(supplied).length === 0)) {
     return fail("traits must be a non-empty object of trait name-key -> value");
   }
   let requested: Record<string, unknown> = supplied;
@@ -345,6 +382,20 @@ export async function updateFlexibleAsset(
     return fail(
       `flexible asset type ${before.typeId} is not enabled for writes (ITGLUE_FA_WRITABLE_TYPE_IDS). Nothing was written.`
     );
+  }
+
+  const organization = idOf(rawRes?.attributes?.["organization-id"]);
+  const organizationId = organization === null ? null : String(organization);
+  const archived = rawRes?.attributes?.["archived"];
+  if (archive) {
+    const refused = archive.organizationProblem(organizationId);
+    if (refused) return fail(`${refused}. Nothing was written.`);
+    if (typeof archived !== "boolean") {
+      return fail("IT Glue did not report whether this record is archived, so it can be neither archived nor unarchived here. Nothing was written.");
+    }
+  }
+  if (!isPlainObject(rawRes?.attributes?.["traits"])) {
+    return fail("IT Glue returned no readable traits for this record, and a write without them would delete them. Nothing was written.");
   }
 
   const passthroughTypes = (passwordPassthroughTypeIdsEnv ?? "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -376,8 +427,7 @@ export async function updateFlexibleAsset(
 
   let plan: TagPlan | null = null;
   if (planTag) {
-    const org = idOf(rawRes?.attributes?.["organization-id"]);
-    const planned = await planTag({ organizationId: org === null ? null : String(org), typeId: before.typeId, fields, traits: before.traits });
+    const planned = await planTag({ organizationId, typeId: before.typeId, fields, traits: before.traits });
     if ("content" in planned) return planned;
     plan = planned;
     requested = { [plan.key]: plan.ids };
@@ -416,7 +466,13 @@ export async function updateFlexibleAsset(
       continue;
     }
     if (f.kind === "Checkbox") {
-      full[f.nameKey] = present ? cur === true || cur === "true" : false;
+      const on = cur === true || cur === "true";
+      const off = !present || cur === false || cur === "false" || cur === "";
+      // Resending a guess would change it, unless this write is what sets it.
+      if (!on && !off && !(f.nameKey in requested)) {
+        return fail(`Checkbox field "${f.nameKey}" has a value that cannot be read as true or false. Nothing was written.`);
+      }
+      full[f.nameKey] = on;
       continue;
     }
     if (!present) continue;
@@ -436,6 +492,14 @@ export async function updateFlexibleAsset(
   }
   const sent: Record<string, unknown> = { ...full };
   for (const [k, v] of Object.entries(requested)) sent[k] = v;
+
+  // Archiving hides a record, so one already holding a blocked value (an accepted risk, say) stays in view.
+  if (archive) {
+    const held = heldBlockedValue(process.env[BLOCKED_VALUES_ENV], before.typeId, full);
+    if (held) {
+      return fail(`"${held.key}" on this record is "${held.value}", a value ${BLOCKED_VALUES_ENV} blocks on this server, so the record cannot be archived or unarchived through this connector; do that in IT Glue. Nothing was written.`);
+    }
+  }
 
   const empty = emptyRequiredFields(fields, sent);
   if (empty.length > 0) {
@@ -462,6 +526,60 @@ export async function updateFlexibleAsset(
       [...(plan?.warnings ?? []), ...(unvalidated.length > 0 ? [unvalidatedSelectOutput(unvalidated).warning as string] : [])],
       confirmArgs
     );
+
+  // 5b. Archive or unarchive: what is shown, and the two outcomes that stop before a write.
+  let archiving: { record: Record<string, unknown>; card: (confirmArgs: Record<string, unknown> | null) => ChangeCard } | null = null;
+  if (archive) {
+    const current = archived as boolean;
+    const shown = await archive.describe({
+      typeId: before.typeId,
+      organizationId: organizationId as string,
+      organizationName: typeof rawRes?.attributes?.["organization-name"] === "string" ? (rawRes.attributes["organization-name"] as string) : null,
+      name: before.name,
+      archived: current,
+    });
+    const warnings = [...shown.warnings];
+    const card = (confirmArgs: Record<string, unknown> | null): ChangeCard =>
+      cardFor(archive.target ? "archive" : "unarchive", "flexible asset", before.name, before.url, [], warnings, confirmArgs, shown.summary);
+    const record = { id: idStr, record: before.name, ...shown.fields };
+    archiving = { record, card };
+
+    if (current === archive.target) {
+      const state = current ? "already archived" : "not archived";
+      warnings.splice(0, warnings.length, `The flexible asset is ${state}.`, "Nothing would change.");
+      return ok({
+        preview: !confirm,
+        written: false,
+        ...record,
+        archived: current,
+        note: `This flexible asset is ${state}, so there is nothing to ${archive.target ? "archive" : "unarchive"}. Nothing was written.`,
+        _card: card(null),
+      });
+    }
+    if (before.updatedAt === null) {
+      if (confirm) return fail("the record reports no updated-at, so the write cannot be guarded; nothing was written");
+      warnings.push("The record reports no updated-at, so a guarded write cannot be offered for it.");
+    }
+    if (!confirm) {
+      return ok({
+        preview: true,
+        written: false,
+        ...record,
+        updated_at: before.updatedAt,
+        archived: current,
+        changes: [],
+        summary: shown.summary,
+        warnings,
+        untouchedKeysResent: untouched,
+        passwordTraits: passwordNotes,
+        relatedItems: before.relatedItems,
+        passwords: before.passwords,
+        updated_at_note: "Pass this value back as expected_updated_at when calling with confirm=true.",
+        note: "Nothing was written. Call again with the same arguments plus confirm=true and expected_updated_at set to updated_at above (required) to write.",
+        _card: card(before.updatedAt === null ? null : { id: idStr, confirm: true, expected_updated_at: before.updatedAt }),
+      });
+    }
+  }
 
   // 6. Preview (default): nothing written.
   if (!confirm) {
@@ -502,25 +620,42 @@ export async function updateFlexibleAsset(
 
   try {
     await client.patch(`/flexible_assets/${idStr}`, {
-      data: { type: "flexible-assets", attributes: { traits: sent } },
+      data: { type: "flexible-assets", attributes: { traits: sent, ...(archive ? { archived: archive.target } : {}) } },
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     let state = "The outcome is unknown; re-read the record before retrying.";
     if (isClientRejection(e)) {
       let found: AfterRejection = "unreadable";
+      let check: ActionCheck = "notMet";
       try {
         const now = await client.getRaw(`/flexible_assets/${idStr}`, { include: INCLUDE });
         found = rawDocIsRestricted(now) ? "restricted" : traitDifferences(fields, before, snapshot(now), requested);
+        if (archive && Array.isArray(found)) {
+          const value = archivedOf(now);
+          check = typeof value !== "boolean" ? "blind" : value === archive.target ? "met" : "notMet";
+          if (value !== archived) found.push({ text: `archived: was ${String(archived)}, now ${String(value)}`, kind: check === "met" ? "other" : "altered" });
+        }
       } catch { /* stays unreadable */ }
-      state = describeAfterRejection(found);
+      state = describeAfterRejection(found, check);
     }
     return fail(`IT Glue rejected the PATCH: ${msg}. ${state}`);
   }
 
   // 8. Verify with a fresh raw read.
-  const after = snapshot(await client.getRaw(`/flexible_assets/${idStr}`, { include: INCLUDE }));
+  let rawAfter: RawDoc;
+  try {
+    rawAfter = await client.getRaw(`/flexible_assets/${idStr}`, { include: INCLUDE });
+    if (archiving && rawDocIsRestricted(rawAfter)) throw new Error("restricted");
+  } catch (e) {
+    if (!archiving) throw e;
+    return unverified(idStr, archiving.record, archiving.card(null));
+  }
+  const after = snapshot(rawAfter);
   const diffs: string[] = [];
+  if (archive && archivedOf(rawAfter) !== archive.target) {
+    diffs.push(`archived: expected ${archive.target} but found ${JSON.stringify(archivedOf(rawAfter) ?? null)} (requested change)`);
+  }
   for (const f of fields) {
     if (f.kind === "Password" && passwordKeys.includes(f.nameKey)) {
       const now = after.traits[f.nameKey];
@@ -566,13 +701,14 @@ export async function updateFlexibleAsset(
     passwords: { before: before.passwords, after: after.passwords },
     differences: diffs,
   };
-  const doneC = doneCard(baseCard(null), { written: true, verified: diffs.length === 0, differences: diffs, id: idStr });
+  const doneC = doneCard(archiving ? archiving.card(null) : baseCard(null), { written: true, verified: diffs.length === 0, differences: diffs, id: idStr });
+  const outcome = archiving ? { ...archiving.record, archived: archivedOf(rawAfter) ?? null } : {};
   if (diffs.length > 0) {
     return {
       content: [
         {
           type: "text",
-          text: `WRITE APPLIED BUT VERIFICATION FAILED: ${diffs.join("; ")}\n${JSON.stringify({ ...verification, ...unvalidatedSelectOutput(unvalidated), _card: doneC }, null, 2)}`,
+          text: `WRITE APPLIED BUT VERIFICATION FAILED: ${diffs.join("; ")}\n${JSON.stringify({ ...outcome, ...verification, ...unvalidatedSelectOutput(unvalidated), _card: doneC }, null, 2)}`,
         },
       ],
       isError: true,
@@ -588,6 +724,7 @@ export async function updateFlexibleAsset(
     ...planNotes,
     verification,
     ...unvalidatedSelectOutput(unvalidated),
+    ...outcome,
     _card: doneC,
   });
 }
