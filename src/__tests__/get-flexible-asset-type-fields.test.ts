@@ -23,6 +23,7 @@ const FIELDS = [
   { key: "legacy-select", label: "Legacy", kind: "Select", order: 7, legacyOptions: "One\r\nTwo" },
   { key: "empty-select", label: "Empty", kind: "Select", order: 8 },
   { key: "seats", label: "Seats", kind: "Number", order: 0 },
+  { key: "login-link", label: "Login", kind: "Tag", order: 9, tagType: "Passwords" },
 ];
 
 function resp(body: unknown, status = 200) {
@@ -48,6 +49,7 @@ function route() {
             required: f.required ?? false,
             "use-for-title": f.title ?? false,
             order: f.order,
+            ...("tagType" in f ? { "tag-type": (f as { tagType: string }).tagType } : {}),
             ...("legacyOptions" in f ? { options: (f as { legacyOptions: string }).legacyOptions } : {}),
             ...(f.options !== undefined ? { "default-value": f.options } : {}),
           },
@@ -87,7 +89,7 @@ describe("get_flexible_asset_type_fields", () => {
     expect(body.flexible_asset_type_id).toBe(TYPE_ID);
     expect(body.name).toBe("Test Vendors");
     expect(body.fields.map((f: { name_key: string }) => f.name_key)).toEqual([
-      "seats", "vendor-name", "tier", "contact", "admin-login", "contract-file", "section", "legacy-select", "empty-select",
+      "seats", "vendor-name", "tier", "contact", "admin-login", "contract-file", "section", "legacy-select", "empty-select", "login-link",
     ]);
     const by = Object.fromEntries(body.fields.map((f: { name_key: string }) => [f.name_key, f]));
     expect(by["vendor-name"]).toMatchObject({ label: "Vendor Name", kind: "Text", required: true, use_for_title: true, settable: true });
@@ -104,6 +106,15 @@ describe("get_flexible_asset_type_fields", () => {
     expect(by["legacy-select"].options).toEqual(["One", "Two"]);
     expect(by["empty-select"]).toMatchObject({ options: [], options_unavailable: true });
     expect(by["vendor-name"]).not.toHaveProperty("options_unavailable");
+  });
+
+  it("reports links_to for Tag fields only, null when IT Glue gives no tag-type", async () => {
+    route();
+    const body = JSON.parse((await call({ flexible_asset_type_id: TYPE_ID })).text);
+    const by = Object.fromEntries(body.fields.map((f: { name_key: string }) => [f.name_key, f]));
+    expect(by["contact"].links_to).toBeNull();
+    expect(by["login-link"].links_to).toBe("Passwords");
+    expect(by["vendor-name"]).not.toHaveProperty("links_to");
   });
 
   it.each(["contact", "admin-login", "contract-file", "section"])("marks %s (Tag, Password, Upload, Header) as not settable", async (key) => {

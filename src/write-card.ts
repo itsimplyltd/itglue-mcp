@@ -33,6 +33,7 @@ export const CARD_TOOLS = [
   "create_flexible_asset",
   "update_flexible_asset",
   "update_asset_domains",
+  "update_asset_links",
   "update_configuration",
   "create_configuration",
   "create_related_items",

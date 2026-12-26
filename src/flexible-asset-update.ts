@@ -51,11 +51,16 @@ export interface FieldDef {
 /** What a tag-planning tool gets to work with: the record as read, already past the restriction and type gates. */
 export interface TagPlanContext {
   organizationId: string | null;
+  /** The record's flexible asset type id. */
+  typeId: string;
   fields: FieldDef[];
   traits: Record<string, unknown>;
 }
 
-/** A change to ONE Tag field, worked out by the server (never raw ids from the caller). */
+/**
+ * A change to ONE Tag field, worked out by the server. An id may come from the caller, but only
+ * after the server has read that record and checked it.
+ */
 export interface TagPlan {
   key: string;
   ids: (string | number)[];
@@ -266,6 +271,9 @@ function traitDifferences(fields: FieldDef[], before: Snapshot, after: Snapshot,
     const ids = tagReadToWrite(v);
     return ids === null ? v : norm(kind, ids);
   };
+  // A Tag value that is not ids may hold anything, secrets included: compare it, never print it.
+  const shown = (kind: string, raw: unknown, compared: unknown) =>
+    kind === "Tag" && raw !== null && raw !== undefined && tagReadToWrite(raw) === null ? "(could not be read as ids)" : shortValue(compared);
   const out: Difference[] = [];
   const count = (text: string) => out.push({ text, kind: "other" });
   for (const k of new Set([...Object.keys(before.traits), ...Object.keys(after.traits)])) {
@@ -276,7 +284,7 @@ function traitDifferences(fields: FieldDef[], before: Snapshot, after: Snapshot,
     const b = comparable(kind, now);
     if (JSON.stringify(a) === JSON.stringify(b)) continue;
     out.push({
-      text: kind === "Password" ? `${k}: password link changed` : `${k}: was ${shortValue(a)}, now ${shortValue(b)}`,
+      text: kind === "Password" ? `${k}: password link changed` : `${k}: was ${shown(kind, was, a)}, now ${shown(kind, now, b)}`,
       kind: !(k in requested) ? "other" : JSON.stringify(b) === JSON.stringify(norm(kind, requested[k])) ? "applied" : "altered",
     });
   }
@@ -357,7 +365,7 @@ export async function updateFlexibleAsset(
   let plan: TagPlan | null = null;
   if (planTag) {
     const org = idOf(rawRes?.attributes?.["organization-id"]);
-    const planned = await planTag({ organizationId: org === null ? null : String(org), fields, traits: before.traits });
+    const planned = await planTag({ organizationId: org === null ? null : String(org), typeId: before.typeId, fields, traits: before.traits });
     if ("content" in planned) return planned;
     plan = planned;
     requested = { [plan.key]: plan.ids };

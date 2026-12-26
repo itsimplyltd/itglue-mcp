@@ -44,9 +44,10 @@ export async function getFlexibleAssetTypeFields(
       ...(f.kind === "Select"
         ? { options: f.options, ...(f.options.length === 0 ? { options_unavailable: true } : {}) }
         : {}),
+      ...(f.kind === "Tag" ? { links_to: f.tagType ?? null } : {}),
       settable: (FA_ALLOWED_KINDS as readonly string[]).includes(f.kind),
     })),
-    note: "Field definitions only; no records were read and nothing was changed. 'settable' means create_flexible_asset / update_flexible_asset can set the field; the type must still be enabled for writes. A Select field with options_unavailable true had no readable options, so its value is not validated; check it against IT Glue before writing.",
+    note: "Field definitions only; no records were read and nothing was changed. 'settable' means create_flexible_asset / update_flexible_asset can set the field; the type must still be enabled for writes. links_to is what a Tag field links to (null when IT Glue does not report it); some Tag links can be changed with update_asset_links or update_asset_domains where the server enables it. A Select field with options_unavailable true had no readable options, so its value is not validated; check it against IT Glue before writing.",
   });
 }
 
