@@ -15,11 +15,13 @@
  * Every added record is read by id and checked before its id is sent.
  */
 import { BLOCKED_VALUES_ENV, blockedValueProblem } from "./blocked-values.js";
+import { contactName } from "./contacts.js";
 import { readEndpoint } from "./create-config-and-links.js";
 import {
   fail, idOf, isPlainObject, isWritableType, updateFlexibleAsset,
   type FieldDef, type RawClient, type TagPlan, type TagPlanContext, type ToolResult,
 } from "./flexible-asset-update.js";
+import { rawDocIsRestricted } from "./restricted.js";
 
 export const LINK_KINDS_ENV = "ITGLUE_FA_LINK_KINDS";
 export const LINK_BLOCK_ENV = "ITGLUE_FA_LINK_BLOCK";
@@ -196,6 +198,26 @@ function labelOf(path: string, id: string | number, name: unknown, username: unk
 }
 
 /**
+ * The label of a contact already on the field. The value IT Glue embeds in the record has no full
+ * name and no restricted flag, so the contact is read by id and only a contact known to be
+ * unrestricted is named. This is for display: no outcome stops the link being kept or removed.
+ */
+async function linkedContactLabel(client: Pick<RawClient, "getRaw">, id: string | number): Promise<string> {
+  const unread = `contact that could not be read (id ${id})`;
+  if (!/^[1-9]\d*$/.test(String(id))) return unread;
+  let doc: Awaited<ReturnType<RawClient["getRaw"]>>;
+  try {
+    doc = await client.getRaw(`/contacts/${id}`);
+  } catch {
+    return unread;
+  }
+  if (rawDocIsRestricted(doc)) return `restricted contact (id ${id})`;
+  const attrs = (Array.isArray(doc.data) ? doc.data[0] : doc.data)?.attributes;
+  if (typeof attrs?.["restricted"] !== "boolean") return unread;
+  return labelOf("contacts", id, contactName(attrs), undefined);
+}
+
+/**
  * The only way an id gets to be linked: every record is read by id and checked. Shared by
  * update_asset_links and create_flexible_asset.
  */
@@ -223,7 +245,7 @@ export async function checkLinkTargets(
     if (typeof r === "string") continue; // refused above
     const attrs = attrsOf(r);
     const status = kind.path === "configurations" ? attrs["configuration-status-name"] : undefined;
-    const label = labelOf(kind.path, r.id, r.name, r.username, attrs[CONFIGURATION_TYPE] ?? null, status);
+    const label = labelOf(kind.path, r.id, kind.path === "contacts" ? contactName(attrs) : r.name, r.username, attrs[CONFIGURATION_TYPE] ?? null, status);
     // IT Glue does not document a restricted flag on contacts, so one that reports none is refused
     // rather than taken to be unrestricted.
     if (kind.path === "contacts" && typeof attrs["restricted"] !== "boolean") {
@@ -281,6 +303,11 @@ export async function updateAssetLinks(
       if (id === null) return fail(`"${name}" holds a value that cannot be read as a record id. Nothing was written.`);
       const o = isPlainObject(v) ? v : {};
       linked.push({ id, label: labelOf(kind.path, id, o["name"], o["username"], o[CONFIGURATION_TYPE]) });
+    }
+    if (kind.path === "contacts") {
+      for (let i = 0; i < linked.length; i += READ_BATCH) {
+        await Promise.all(linked.slice(i, i + READ_BATCH).map(async (l) => { l.label = await linkedContactLabel(client, l.id); }));
+      }
     }
     const isLinked = (id: string) => linked.some((l) => String(l.id) === id);
 

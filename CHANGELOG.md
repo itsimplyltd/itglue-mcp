@@ -2,6 +2,7 @@
 
 ### Fixed
 
+- `update_asset_links`: a contact already on the field was shown as "(unnamed)". Linked contacts are now read by id and shown by full name; a restricted contact, or one that cannot be read, is described as such with its id and no name, and can still be kept or removed.
 - `list_domains`: a failed read is now returned as a tool error instead of a protocol error.
 - Guarded writes no longer claim that nothing was written after an HTTP 4xx. A refused `PATCH` has been seen to leave some of its values on the record with `updated-at` unmoved, so refused updates now re-read the record and report which fields differ, that nothing changed, or that the outcome is unknown. A refused create says to search before retrying.
 - `update_flexible_asset`: an unlinked Tag field that comes back missing instead of as an empty list no longer fails verification. A Tag field that loses its links still does.

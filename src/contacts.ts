@@ -10,6 +10,10 @@ const MAX_PAGES = 10;
 
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
+/** A contact's full name; "" when it has none. Not for a contact that may be restricted. */
+export const contactName = (a: Record<string, unknown>): string =>
+  text(a["name"]) || [text(a["first-name"]), text(a["last-name"])].filter(Boolean).join(" ");
+
 export async function listContacts(client: RawClient, args: Record<string, unknown> | undefined): Promise<ToolResult> {
   const org = String(args?.["organization_id"] ?? "");
   if (!/^[1-9]\d*$/.test(org)) return fail("organization_id must be a positive integer");
@@ -36,7 +40,7 @@ export async function listContacts(client: RawClient, args: Record<string, unkno
       const a = r.attributes ?? {};
       return {
         id: String(r.id),
-        name: text(a["name"]) || [text(a["first-name"]), text(a["last-name"])].filter(Boolean).join(" "),
+        name: contactName(a),
         title: text(a["title"]) || null,
         contact_type: text(a["contact-type-name"]) || null,
         location: text(a["location-name"]) || null,

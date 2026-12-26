@@ -239,8 +239,11 @@ describe("update_asset_links records to add", () => {
 
 describe("update_asset_links on Contacts fields", () => {
   const PII = { "first-name": "Jo", notes: "NOTE-SECRET", "contact-emails": [{ value: "jo@secret.example" }], "contact-phones": [{ value: "555-SECRET" }] };
-  const before = { ...BASE, contact: tag("Contacts", [11, "Pat Test"]) };
-  const contact = (attrs: Record<string, unknown> = {}) => ({ "contacts/12": record(12, { name: "Jo Test", restricted: false, ...PII, ...attrs }) });
+  // As IT Glue embeds a linked contact: a first name, no full name and no restricted flag.
+  const embedded = (...ids: number[]) => ({ type: "Contacts", values: ids.map((id) => ({ id, "first-name": "EMBEDDED-SECRET", "contact-type-name": "Other" })) });
+  const before = { ...BASE, contact: embedded(11) };
+  const pat = { "contacts/11": record(11, { name: "Pat Test", restricted: false, ...PII }) };
+  const contact = (attrs: Record<string, unknown> = {}) => ({ ...pat, "contacts/12": record(12, { name: "Jo Test", restricted: false, ...PII, ...attrs }) });
   beforeEach(() => { process.env["ITGLUE_FA_LINK_KINDS"] = "configurations,locations,contacts"; });
 
   it("adds and removes, resends the other links, and shows only names and ids", async () => {
@@ -250,7 +253,7 @@ describe("update_asset_links on Contacts fields", () => {
     expect(JSON.parse(preview.text).changes[0]).toMatchObject({ before: ["Pat Test (id 11)"], after: ["Jo Test (id 12)"] });
     expect(patches()).toHaveLength(0);
 
-    const after = { ...BASE, contact: tag("Contacts", [12, "Jo Test"]) };
+    const after = { ...BASE, contact: embedded(12) };
     install({ gets: [asset(before), asset(before), asset(after, T2)], records: contact() });
     const done = await edit("contact", { add: [12], remove: [11], ...GO });
     expect(done.error, done.text).toBe(false);
@@ -258,10 +261,47 @@ describe("update_asset_links on Contacts fields", () => {
     for (const text of [preview.text, done.text]) expect(text).not.toMatch(/SECRET|secret\.example/);
   });
 
-  it("removes a contact without reading it", async () => {
-    install({ gets: [asset(before)] });
-    expect((await edit("contact", { remove: [11] })).error).toBe(false);
-    expect(recordUrls()).toHaveLength(0);
+  it.each([
+    ["its full name", record(11, { name: "Pat Test", restricted: false, ...PII }), "Pat Test (id 11)"],
+    ["its first and last name when it has no full name", record(11, { name: "", restricted: false, "first-name": "Pat", "last-name": "Test" }), "Pat Test (id 11)"],
+    ["no name when it is restricted", record(11, { name: "NAME-SECRET", restricted: true, ...PII }), "restricted contact (id 11)"],
+    ["no name when IT Glue reports no restricted flag", record(11, { name: "NAME-SECRET", ...PII }), "contact that could not be read (id 11)"],
+    ["no name when it has been deleted", undefined, "contact that could not be read (id 11)"],
+  ])("shows a linked contact by %s, and still removes or keeps it", async (_n, linked, label) => {
+    const records = { ...contact(), "contacts/11": linked };
+    install({ gets: [asset(before)], records });
+    const removing = await edit("contact", { remove: [11] });
+    expect(removing.error, removing.text).toBe(false);
+    expect(JSON.parse(removing.text).changes[0]).toMatchObject({ before: [label], after: [] });
+    expect(removing.text).toContain("will be empty after this change");
+
+    install({ gets: [asset(before), asset(before), asset({ ...BASE }, T2)], records });
+    const removed = await edit("contact", { remove: [11], ...GO });
+    expect(removed.error, removed.text).toBe(false);
+    expect(sentTraits()).toMatchObject({ contact: [] });
+
+    mockFetch.mockClear();
+    install({ gets: [asset(before), asset(before), asset({ ...BASE, contact: embedded(11, 12) }, T2)], records });
+    const kept = await edit("contact", { add: [12], ...GO });
+    expect(kept.error, kept.text).toBe(false);
+    expect(JSON.parse(kept.text).changes[0]).toMatchObject({ before: [label], after: [label, "Jo Test (id 12)"] });
+    expect(sentTraits()).toMatchObject({ contact: [11, 12] });
+    for (const r of [removing, removed, kept]) expect(r.text).not.toMatch(/SECRET|secret\.example/);
+  });
+
+  it("names every linked contact when there are more than one batch of them", async () => {
+    const ids = [21, 22, 23, 24, 25, 26, 27];
+    install({
+      gets: [asset({ ...BASE, contact: embedded(...ids) })],
+      records: Object.fromEntries(ids.map((id) => [`contacts/${id}`, record(id, { name: `Person ${id}`, restricted: id === 26 })])),
+    });
+    const body = JSON.parse((await edit("contact", { remove: [21] })).text);
+    expect(body.changes[0].before).toEqual(ids.map((id) => (id === 26 ? "restricted contact (id 26)" : `Person ${id} (id ${id})`)));
+  });
+
+  it("previews a contact with no full name by its first and last name", async () => {
+    install({ gets: [asset(BASE)], records: contact({ name: null, "last-name": "Bloggs" }) });
+    expect(JSON.parse((await edit("contact", { add: [12] })).text).changes[0].after).toEqual(["Jo Bloggs (id 12)"]);
   });
 
   it.each([
@@ -286,7 +326,8 @@ describe("update_asset_links on Contacts fields", () => {
   it("an id is looked up as a contact, never as another kind", async () => {
     install({ gets: [asset(before)], records: { "configurations/12": record(12, active), "locations/12": record(12) } });
     expect((await edit("contact", { add: [12] })).error).toBe(true);
-    expect(recordUrls().every((u) => u.includes("/contacts/12"))).toBe(true);
+    expect(recordUrls().filter((u) => u.includes("/12")).length).toBeGreaterThan(0);
+    expect(recordUrls().every((u) => /\/contacts\/1[12]\b/.test(u))).toBe(true);
   });
 });
 
