@@ -8,7 +8,7 @@
  */
 import { BLOCKED_VALUES_ENV, blockedValueProblem } from "./blocked-values.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { LINK_FIELDS_ENV, checkLinkTargets, kindOf, parseLinkFields, readIds } from "./asset-links.js";
+import { checkLinkTargets, linkDecision, linkSettingsProblem, readIds, type LinkDecision, type LinkSettings } from "./asset-links.js";
 import {
   FA_ALLOWED_KINDS,
   checkSelectOption,
@@ -17,6 +17,7 @@ import {
   fail,
   idOf,
   isPlainObject,
+  isWritableType,
   norm,
   ok,
   readFields,
@@ -191,10 +192,10 @@ async function findDuplicates(
 export async function createFlexibleAsset(
   client: RawClient,
   args: Record<string, unknown> | undefined,
-  writableTypeIdsEnv: string | undefined,
+  linkSettings: LinkSettings,
   createOrgIdsEnv?: string | undefined,
   tokenSecretEnv?: string | undefined,
-  settings: { clientTypes?: string | undefined; linkFields?: string | undefined } = {},
+  clientTypesEnv?: string | undefined,
   now: () => number = Date.now
 ): Promise<ToolResult> {
   const orgStr = String(args?.["organization_id"] ?? "");
@@ -215,8 +216,7 @@ export async function createFlexibleAsset(
   if (typeof links === "string") return fail(`${links}. Nothing was written.`);
 
   // 1. Type gate (empty/unset = refuse everything).
-  const allowedTypes = (writableTypeIdsEnv ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (!allowedTypes.includes(typeStr)) {
+  if (!isWritableType(linkSettings.writableTypeIds, typeStr)) {
     return fail(
       `flexible asset type ${typeStr} is not enabled for writes (ITGLUE_FA_WRITABLE_TYPE_IDS). Nothing was written.`
     );
@@ -226,7 +226,7 @@ export async function createFlexibleAsset(
   // this type is opened for it. Neither setting = refuse everywhere.
   const allowedOrgs = (createOrgIdsEnv ?? "").split(",").map((x) => x.trim()).filter(Boolean);
   if (!allowedOrgs.includes(orgStr)) {
-    const clientTypes = parseCreateClientTypes(settings.clientTypes);
+    const clientTypes = parseCreateClientTypes(clientTypesEnv);
     const orgs = clientTypes?.get(typeStr);
     if (orgs !== "all" && !orgs?.includes(orgStr)) {
       const malformed = clientTypes === null ? ` ${CREATE_CLIENT_TYPES_ENV} on this server is malformed, so it grants nothing until it is fixed.` : "";
@@ -235,6 +235,9 @@ export async function createFlexibleAsset(
       );
     }
   }
+
+  const linkProblem = links.size > 0 ? linkSettingsProblem(linkSettings) : null;
+  if (linkProblem) return fail(`${linkProblem}. Nothing was written.`);
 
   // The token is verified (signature, expiry, skew) before any network call.
   const key = tokenKey(tokenSecretEnv);
@@ -282,34 +285,22 @@ export async function createFlexibleAsset(
   const blocked = blockedValueProblem(process.env[BLOCKED_VALUES_ENV], typeStr, byKey.keys(), requested);
   if (blocked) return fail(`${blocked}. Nothing was written.`);
 
-  const linkFields = parseLinkFields(settings.linkFields);
-  if (links.size > 0 && linkFields === null) {
-    return fail(`${LINK_FIELDS_ENV} on this server is malformed, so no links can be set until it is fixed. Nothing was written.`);
-  }
-  const linkable = linkFields?.get(typeStr) ?? [];
-  const planned: { field: FieldDef; kind: NonNullable<ReturnType<typeof kindOf>>; ids: string[] }[] = [];
+  const planned: (Extract<LinkDecision, { ok: true }> & { ids: string[] })[] = [];
   for (const [name, ids] of links) {
-    const field = byKey.get(name);
-    if (!field) return fail(`links names "${name}", which is not a field of this asset type. Nothing was written.`);
-    if (field.kind !== "Tag") return fail(`"${name}" is a ${field.kind} field, not a Tag field. Nothing was written.`);
-    if (!linkable.includes(name)) {
-      return fail(`"${name}" is not a field this tool may set links on for this asset type (${LINK_FIELDS_ENV}). Nothing was written.`);
-    }
-    const kind = kindOf(field.tagType);
-    if (!kind) {
-      return fail(`"${name}" has ${field.tagType ? `tag-type "${field.tagType}"` : "no tag-type"}, which this tool does not support (Configurations, Locations or Passwords only). Nothing was written.`);
-    }
-    planned.push({ field, kind, ids });
+    const decision = linkDecision(linkSettings, typeStr, fields, name);
+    if (!decision.ok) return fail(`${decision.reason}. Nothing was written.`);
+    planned.push({ ...decision, ids });
   }
 
   for (const f of fields) {
     if (!f.required) continue;
     if (f.kind === "Tag") {
       if (links.has(f.nameKey)) continue;
+      const decision = linkDecision(linkSettings, typeStr, fields, f.nameKey);
       return fail(
-        linkable.includes(f.nameKey) && kindOf(f.tagType)
+        decision.ok
           ? `required field "${f.nameKey}" is a Tag field and was not supplied; supply it in \`links\`. Nothing was written.`
-          : `required field "${f.nameKey}" is a Tag field this tool may not set links on, so this asset type cannot be created with it. Nothing was written.`
+          : `required field "${f.nameKey}" is a Tag field this tool may not set links on, so this asset type cannot be created with it: ${decision.reason}. Nothing was written.`
       );
     }
     if (NEVER_SET_KINDS.includes(f.kind)) {
@@ -326,15 +317,17 @@ export async function createFlexibleAsset(
   // 2b. Link targets: the same checks as update_asset_links, on preview and again on confirm.
   const linkIds: Record<string, number[]> = {};
   const linkLabels: Record<string, string[]> = {};
+  const linkInfo: Record<string, { label: string; links_to: string }> = {};
   const linkWarnings: string[] = [];
   for (const p of planned) {
     const checked = await checkLinkTargets(client, p.kind, p.ids, orgStr);
     if ("content" in checked) return checked;
     linkIds[p.field.nameKey] = checked.records.map((r) => r.id);
     linkLabels[p.field.nameKey] = checked.records.map((r) => r.label);
+    linkInfo[p.field.nameKey] = { label: p.field.label || p.field.nameKey, links_to: p.kind.plural };
     linkWarnings.push(...checked.warnings);
   }
-  const linkOutput = links.size > 0 ? { links: linkLabels } : {};
+  const linkOutput = links.size > 0 ? { links: linkLabels, link_fields: linkInfo } : {};
   const passwordWarnings = (verb: "will be" | "was") =>
     fields.filter((f) => f.kind === "Password").map((f) =>
       `Password field "${f.nameKey}"${f.label ? ` (${f.label})` : ""} ${verb} left empty: passwords are never accepted by this tool, so fill it in by hand in IT Glue. Never put a password or key in any other field, such as notes.`);
@@ -391,7 +384,7 @@ export async function createFlexibleAsset(
   };
   const cardChanges = [
     cardChange("organization", null, `${orgName} (id ${orgStr})`, "Organisation"),
-    ...Object.entries(sent).map(([k, v]) => cardChange(k, null, linkLabels[k]?.join("; ") ?? v)),
+    ...Object.entries(sent).map(([k, v]) => cardChange(k, null, linkLabels[k]?.join("; ") ?? v, linkInfo[k] ? `${linkInfo[k].label} (${linkInfo[k].links_to})` : undefined)),
   ];
   const cardWarnings: string[] = [];
   if (isDuplicate) cardWarnings.push(`${dupIds.length} existing record(s) in this organisation already have this title (ids ${dupIds.join(", ")}).`);

@@ -9,7 +9,7 @@ import {
 } from "../flexible-asset-update";
 
 const sel = (options: string[]): FieldDef => ({
-  nameKey: "tier", kind: "Select", required: false, useForTitle: false, label: "Tier", order: null, options,
+  id: "7001", nameKey: "tier", kind: "Select", required: false, useForTitle: false, label: "Tier", order: null, options, tagType: null,
 });
 
 describe("selectOptionsFromAttributes", () => {

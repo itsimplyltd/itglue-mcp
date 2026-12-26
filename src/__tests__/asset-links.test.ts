@@ -1,5 +1,6 @@
 /**
- * update_asset_links. All ids and names are made up; fetch is stubbed.
+ * update_asset_links: arguments, targets, concurrency. Which fields may be linked is in
+ * link-policy.test.ts. All ids and names are made up; fetch is stubbed.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
@@ -7,7 +8,6 @@ const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
 import { createMcpServer } from "../index";
-import { parseLinkFields } from "../asset-links";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { unwrapUntrusted } from "./unwrap.js";
@@ -16,8 +16,7 @@ const T1 = "2026-01-01T00:00:00.000Z";
 const T2 = "2026-01-02T00:00:00.000Z";
 const TYPE = "900";
 const ORG = 55;
-const LINKS = `${TYPE}:firewall|servers|location|login|contact|label|mystery; 901:other-only`;
-const ENV = { ITGLUE_FA_WRITABLE_TYPE_IDS: `111,901,${TYPE}`, ITGLUE_FA_LINK_FIELDS: LINKS };
+const ENV = { ITGLUE_FA_WRITABLE_TYPE_IDS: `111,901,${TYPE}`, ITGLUE_FA_LINK_KINDS: "configurations,locations", ITGLUE_FA_LINK_PASSWORD_FIELDS: `${TYPE}:7004` };
 
 const resp = (body: unknown, status = 200) =>
   Promise.resolve({ ok: status < 300, status, json: () => Promise.resolve(body), text: () => Promise.resolve(JSON.stringify(body)) });
@@ -33,7 +32,6 @@ const FIELDS: F[] = [
   { key: "login", kind: "Tag", tagType: "Passwords" },
   { key: "contact", kind: "Tag", tagType: "Contacts" },
   { key: "mystery", kind: "Tag" },
-  { key: "other-only", kind: "Tag", tagType: "Configurations" },
   { key: "on", kind: "Checkbox" },
 ];
 const BASE: Record<string, unknown> = {
@@ -58,7 +56,7 @@ function install(o: Opts) {
       return hit ? resp(hit) : resp({ errors: [{ title: "Not found" }] }, 404);
     }
     if (url.includes("/flexible_asset_types/")) {
-      return resp({ data: (o.fields ?? FIELDS).map((f, i) => ({ id: String(i), attributes: { "name-key": f.key, name: f.key, kind: f.kind, required: f.required ?? false, ...(f.tagType ? { "tag-type": f.tagType } : {}) } })) });
+      return resp({ data: (o.fields ?? FIELDS).map((f, i) => ({ id: String(7000 + i), attributes: { "name-key": f.key, name: f.key, kind: f.kind, required: f.required ?? false, ...(f.tagType ? { "tag-type": f.tagType } : {}) } })) });
     }
     if (init.method === "PATCH") return o.patchStatus ? resp({ errors: [{ title: "Unprocessable" }] }, o.patchStatus) : resp(asset({}));
     return resp(gets.length > 1 ? gets.shift() : gets[0]);
@@ -79,7 +77,7 @@ async function call(args: Record<string, unknown>) {
 }
 const edit = (field: string, args: Record<string, unknown>) => call({ id: 700, field, ...args });
 const GO = { confirm: true, expected_updated_at: T1 };
-const active = { "configuration-status-name": "Active" };
+const active = { "configuration-status-name": "Active", "configuration-type-name": "Server" };
 
 const originalEnv = process.env;
 beforeEach(() => {
@@ -88,43 +86,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   process.env = originalEnv;
-});
-
-describe("ITGLUE_FA_LINK_FIELDS", () => {
-  it("parses types and fields", () => {
-    expect(parseLinkFields("39022:firewall|switch-es|servers|dhcp-server|location;39021:router-firewall|location-s|login;")).toEqual(
-      new Map([["39022", ["firewall", "switch-es", "servers", "dhcp-server", "location"]], ["39021", ["router-firewall", "location-s", "login"]]])
-    );
-  });
-  it.each(["900", "900:", ":firewall", "x:firewall", "0:firewall", "900:Firewall", "900:firewall|", "900:|firewall", "900: firewall", "900:firewall,servers", `${LINKS};bad`, "900:firewall;900:servers"])(
-    "refuses every call when the setting is %j", async (setting) => {
-      process.env.ITGLUE_FA_LINK_FIELDS = setting;
-      install({ gets: [asset(BASE)] });
-      const r = await edit("firewall", { remove: [2] });
-      expect(r.error).toBe(true);
-      expect(r.text).toContain("malformed");
-      expect(r.text).toContain("Nothing was written.");
-      expect(mockFetch).not.toHaveBeenCalled();
-    });
-  it.each(["", "  ", ";", undefined])("refuses every call when the setting is %j", async (setting) => {
-    if (setting === undefined) delete process.env.ITGLUE_FA_LINK_FIELDS;
-    else process.env.ITGLUE_FA_LINK_FIELDS = setting;
-    install({ gets: [asset(BASE)] });
-    expect((await edit("firewall", { remove: [2] })).text).toContain("not enabled on this server");
-    expect(mockFetch).not.toHaveBeenCalled();
-  });
-  it("refuses every call when no listed type is writable", async () => {
-    process.env.ITGLUE_FA_WRITABLE_TYPE_IDS = "111";
-    install({ gets: [asset(BASE)] });
-    expect((await edit("firewall", { remove: [2] })).error).toBe(true);
-    expect(mockFetch).not.toHaveBeenCalled();
-  });
-  it("refuses a type that is listed but not writable", async () => {
-    process.env.ITGLUE_FA_WRITABLE_TYPE_IDS = "901";
-    install({ gets: [asset(BASE)] });
-    expect((await edit("firewall", { remove: [2] })).text).toContain("not enabled for writes");
-    expect(patches()).toHaveLength(0);
-  });
 });
 
 describe("update_asset_links arguments", () => {
@@ -157,8 +118,7 @@ describe("update_asset_links arguments", () => {
 
 describe("update_asset_links fields", () => {
   it.each([
-    ["a field listed only for another type", "other-only", "not a field this tool may change on this asset type"],
-    ["an unlisted field", "nope", "not a field this tool may change"],
+    ["an unknown field", "nope", '"nope" is not a field of this asset type. Use get_flexible_asset_type_fields to see the type\'s current fields.'],
     ["a field that is not a Tag", "label", "not a Tag field"],
     ["an unsupported tag-type", "contact", 'tag-type "Contacts"'],
     ["a missing tag-type", "mystery", "no tag-type"],
@@ -171,10 +131,6 @@ describe("update_asset_links fields", () => {
     expect(r.text).toContain("Nothing was written.");
     expect(recordUrls()).toHaveLength(0);
     expect(patches()).toHaveLength(0);
-  });
-  it("refuses a listed field the type does not have", async () => {
-    install({ gets: [asset({ label: "Main" })], fields: [FIELDS[0]] });
-    expect((await edit("firewall", { add: [3] })).text).toContain("not a field of this asset type");
   });
   it.each(["ConfigurationItems", "Configuration", "configurations"])("accepts the tag-type %j", async (tagType) => {
     install({ gets: [asset(BASE)], fields: FIELDS.map((f) => (f.key === "firewall" ? { ...f, tagType } : f)), records: { "configurations/3": record(3, active) } });
@@ -193,7 +149,7 @@ describe("update_asset_links records to add", () => {
     install({ gets: [asset(BASE)], records: { "configurations/3": record(3, active), "configurations/4": record(4, active) } });
     const r = await edit("firewall", { add: [4, "3", 4] });
     const body = JSON.parse(r.text);
-    expect(body.changes).toEqual([{ key: "firewall", before: ["FW-01 (id 2)"], after: ["FW-01 (id 2)", "REC-4 (id 4, Active)", "REC-3 (id 3, Active)"] }]);
+    expect(body.changes).toEqual([{ key: "firewall", label: "firewall", links_to: "Configurations", before: ["FW-01 (id 2)"], after: ["FW-01 (id 2)", "REC-4 (id 4, Server, Active)", "REC-3 (id 3, Server, Active)"] }]);
     expect(body._card.tool).toBe("update_asset_links");
     expect(body._card.confirmArgs).toEqual({ id: "700", field: "firewall", add: ["4", "3"], ...GO });
     expect(recordUrls()).toHaveLength(2);
@@ -234,7 +190,7 @@ describe("update_asset_links records to add", () => {
     install({ gets: [asset(BASE)], records: { "configurations/3": record(3, { ...active, archived: true }) } });
     const r = await edit("firewall", { add: [3], ...GO });
     expect(r.error).toBe(true);
-    expect(r.text).toContain("REC-3 (id 3, Active) is archived");
+    expect(r.text).toContain("REC-3 (id 3, Server, Active) is archived");
     expect(r.text).toContain("Nothing was written.");
     expect(patches()).toHaveLength(0);
   });
@@ -242,7 +198,7 @@ describe("update_asset_links records to add", () => {
   it("allows a configuration that is not Active, with a warning", async () => {
     install({ gets: [asset(BASE)], records: { "configurations/3": record(3, { "configuration-status-name": "Inactive" }) } });
     const body = JSON.parse((await edit("firewall", { add: [3] })).text);
-    expect(body.warnings).toEqual(['REC-3 (id 3, Inactive) has status "Inactive", not Active.']);
+    expect(body.warnings).toEqual(['REC-3 (id 3, type not recorded, Inactive) has status "Inactive", not Active.']);
     expect(body._card.confirmArgs).not.toBeNull();
   });
 

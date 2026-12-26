@@ -29,7 +29,7 @@ const FIELDS: F[] = [
   { key: "location", kind: "Tag", tagType: "Locations" },
   { key: "login", kind: "Tag", tagType: "Passwords" },
   { key: "contact", kind: "Tag", tagType: "Contacts" },
-  { key: "closed", kind: "Tag", tagType: "Configurations" },
+  { key: "closed", kind: "Tag", tagType: "Locations" },
   { key: "admin-password", kind: "Password" },
   { key: "file", kind: "Upload" },
 ];
@@ -37,7 +37,7 @@ const FIELDS: F[] = [
 const record = (id: number, org: string, attrs: Record<string, unknown> = {}) => ({
   data: { id: String(id), type: "records", attributes: { "organization-id": Number(org), name: `REC-${id}`, ...attrs } },
 });
-const active = { "configuration-status-name": "Active" };
+const active = { "configuration-status-name": "Active", "configuration-type-name": "Server" };
 const tag = (type: string, ...ids: number[]) => ({ type, values: ids.map((id) => ({ id, name: `REC-${id}` })) });
 
 interface Opts {
@@ -70,7 +70,7 @@ function install(o: Opts = {}) {
       return resp(o.org ?? { data: { id: org[1], type: "organizations", attributes: { name: `ORG-${org[1]}` } } });
     }
     if (url.includes("/flexible_asset_types/")) {
-      return resp({ data: (o.fields ?? FIELDS).map((f, i) => ({ id: String(i), attributes: { "name-key": f.key, name: f.key, kind: f.kind, required: f.required ?? false, "use-for-title": f.title ?? false, ...(f.tagType ? { "tag-type": f.tagType } : {}) } })) });
+      return resp({ data: (o.fields ?? FIELDS).map((f, i) => ({ id: String(7000 + i), attributes: { "name-key": f.key, name: f.key, kind: f.kind, required: f.required ?? false, "use-for-title": f.title ?? false, ...(f.tagType ? { "tag-type": f.tagType } : {}) } })) });
     }
     if (method === "POST") {
       posted = JSON.parse(init.body as string).data.attributes;
@@ -123,7 +123,9 @@ beforeEach(() => {
     ITGLUE_FA_WRITABLE_TYPE_IDS: `${TYPE},901`,
     ITGLUE_FA_CREATE_ORG_IDS: DEMO,
     ITGLUE_FA_CREATE_CLIENT_TYPES: `${TYPE}:${CLIENT}`,
-    ITGLUE_FA_LINK_FIELDS: `${TYPE}:servers|location|login|contact`,
+    ITGLUE_FA_LINK_KINDS: "configurations,locations",
+    ITGLUE_FA_LINK_BLOCK: `${TYPE}:7005`,
+    ITGLUE_FA_LINK_PASSWORD_FIELDS: `${TYPE}:7003`,
   };
 });
 afterEach(() => {
@@ -216,7 +218,7 @@ describe("links", () => {
     const a = args({ links: LINKS });
     const p = await preview(a);
     expect(p.traits).toEqual({ name: "Main", servers: [4, 3], location: [5] });
-    expect(p.links.servers).toEqual(["REC-4 (id 4, Active)", "REC-3 (id 3, Active)"]);
+    expect(p.links.servers).toEqual(["REC-4 (id 4, Server, Active)", "REC-3 (id 3, Server, Active)"]);
     expect(p.links.location).toEqual(["REC-5 (id 5)"]);
     expect(p._card.changes.find((c: { field: string }) => c.field === "servers").after).toContain("REC-4 (id 4");
     expect(p._card.confirmArgs.links).toEqual(LINKS);
@@ -273,30 +275,13 @@ describe("links", () => {
   });
 
   it.each([
-    ["a field not enabled for links", "closed", "not a field this tool may set links on"],
-    ["a field the type does not have", "nope", "not a field"],
+    ["a blocked field", "closed", "blocked from linking"],
+    ["a field the type does not have", "nope", "get_flexible_asset_type_fields"],
+    ["a field that is not a Tag", "name", "not a Tag field"],
     ["an unsupported tag-type", "contact", 'tag-type "Contacts"'],
   ])("refuses %s", async (_n, field, message) => {
     install();
     await refused(args({ links: { [field]: [3] } }), message);
-  });
-
-  it("refuses links on a field that is not a Tag", async () => {
-    process.env.ITGLUE_FA_LINK_FIELDS = `${TYPE}:name`;
-    install();
-    await refused(args({ links: { name: [3] } }), "not a Tag field");
-  });
-
-  it("refuses a login-type Password link when the field is not enabled", async () => {
-    process.env.ITGLUE_FA_LINK_FIELDS = `${TYPE}:servers`;
-    install();
-    await refused(args({ links: { login: [6] } }), "not a field this tool may set links on");
-  });
-
-  it("refuses links when ITGLUE_FA_LINK_FIELDS is malformed", async () => {
-    process.env.ITGLUE_FA_LINK_FIELDS = "bad";
-    install();
-    await refused(args({ links: { servers: [3] } }), "malformed");
   });
 
   it("refuses a Tag key inside traits and points to links", async () => {
@@ -401,6 +386,11 @@ describe("Password fields", () => {
 });
 
 describe("titles made of several fields", () => {
+  beforeEach(() => {
+    // These types do not have the fields the settings name.
+    delete process.env.ITGLUE_FA_LINK_BLOCK;
+    delete process.env.ITGLUE_FA_LINK_PASSWORD_FIELDS;
+  });
   const MULTI: F[] = [
     { key: "name", kind: "Text", required: true, title: true },
     { key: "site", kind: "Text", title: true },

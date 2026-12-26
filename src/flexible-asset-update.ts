@@ -33,6 +33,8 @@ export interface RawClient {
 }
 
 export interface FieldDef {
+  /** IT Glue's numeric field id, which survives a rename; null when it could not be read. */
+  id: string | null;
   nameKey: string;
   kind: string;
   required: boolean;
@@ -63,6 +65,9 @@ export interface TagPlanContext {
  */
 export interface TagPlan {
   key: string;
+  /** The field's label and the kind of record it links to, when the tool shows them. */
+  label?: string;
+  linksTo?: string;
   ids: (string | number)[];
   /** Readable values for the preview, instead of bare ids. */
   before: string[];
@@ -236,6 +241,13 @@ export function selectOptionsFromAttributes(attrs: Record<string, unknown> | und
   return primary.length > 0 ? primary : parseSelectOptions(attrs?.["options"]);
 }
 
+const readFieldId = (id: unknown): string | null =>
+  (typeof id === "string" || typeof id === "number") && /^[1-9]\d*$/.test(String(id)) ? String(id) : null;
+
+/** The type gate shared by every flexible asset write (empty or unset = nothing is writable). */
+export const isWritableType = (writableTypeIdsEnv: string | undefined, typeId: string): boolean =>
+  (writableTypeIdsEnv ?? "").split(",").map((s) => s.trim()).filter(Boolean).includes(typeId);
+
 export async function readFields(client: RawClient, typeId: string): Promise<FieldDef[]> {
   const doc = await client.getRaw(
     `/flexible_asset_types/${typeId}/relationships/flexible_asset_fields`,
@@ -243,6 +255,7 @@ export async function readFields(client: RawClient, typeId: string): Promise<Fie
   );
   const list = Array.isArray(doc.data) ? doc.data : [doc.data];
   return list.map((r) => ({
+    id: readFieldId(r.id),
     nameKey: String(r.attributes?.["name-key"] ?? ""),
     kind: String(r.attributes?.["kind"] ?? ""),
     required: r.attributes?.["required"] === true,
@@ -328,8 +341,7 @@ export async function updateFlexibleAsset(
   if (!before.typeId) return fail("could not determine the record's flexible asset type; nothing written");
 
   // 2. Type gate (empty/unset = refuse everything).
-  const allowedTypes = (writableTypeIdsEnv ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (!allowedTypes.includes(before.typeId)) {
+  if (!isWritableType(writableTypeIdsEnv, before.typeId)) {
     return fail(
       `flexible asset type ${before.typeId} is not enabled for writes (ITGLUE_FA_WRITABLE_TYPE_IDS). Nothing was written.`
     );
@@ -433,7 +445,7 @@ export async function updateFlexibleAsset(
   }
 
   const changes = plan
-    ? [{ key: plan.key, before: plan.before as unknown, after: plan.after as unknown }]
+    ? [{ key: plan.key, ...(plan.linksTo ? { label: plan.label, links_to: plan.linksTo } : {}), before: plan.before as unknown, after: plan.after as unknown }]
     : Object.keys(requested).map((k) => ({
         key: k,
         before: k in before.traits ? before.traits[k] : null,
@@ -446,7 +458,7 @@ export async function updateFlexibleAsset(
   const baseCard = (confirmArgs: Record<string, unknown> | null): ChangeCard =>
     cardFor(
       "update", "flexible asset", before.name, before.url,
-      changes.map((c) => cardChange(c.key, c.before, c.after)),
+      changes.map((c) => cardChange(c.key, c.before, c.after, plan?.linksTo ? `${plan.label} (${plan.linksTo})` : undefined)),
       [...(plan?.warnings ?? []), ...(unvalidated.length > 0 ? [unvalidatedSelectOutput(unvalidated).warning as string] : [])],
       confirmArgs
     );
