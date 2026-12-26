@@ -65,8 +65,8 @@ function install(o: Opts = {}) {
     [k, Array.isArray(v) ? { type: fields.find((f) => f.key === k)?.tagType, values: v.map((id) => ({ id, name: `REC-${id}` })) } : v]));
   const asset = () => ({ data: { id: "700", type: "flexible-assets", attributes: { name: "Main", "organization-id": Number(ORG), "flexible-asset-type-id": Number(type), "updated-at": updated, traits } } });
   mockFetch.mockImplementation((url: string, init: RequestInit = {}) => {
-    const rec = /\/(configurations|locations|passwords)\/(\d+)/.exec(url);
-    if (rec) return resp({ data: { id: rec[2], type: rec[1], attributes: o.record ?? RECORD } });
+    const rec = /\/(configurations|locations|passwords|contacts)\/(\d+)/.exec(url);
+    if (rec) return resp({ data: { id: rec[2], type: rec[1], attributes: { ...(rec[1] === "contacts" ? { restricted: false } : {}), ...(o.record ?? RECORD) } } });
     if (url.includes("/organizations/")) return resp({ data: { id: ORG, type: "organizations", attributes: { name: "ORG-55" } } });
     if (url.includes("/relationships/flexible_asset_fields")) {
       return resp({ data: fields.map((f) => ({
@@ -185,13 +185,23 @@ describe("links by kind", () => {
   it.each([
     ["39019", "domain-s", "update_asset_domains"],
     ["39219", "associated-domains", "update_asset_domains"],
-    ["39018", "contact", 'tag-type "Contacts", which this tool does not support'],
-    ["39017", "champion", 'tag-type "Contacts"'],
+    ["39018", "contact", "links to Contacts, which are not enabled for linking on this server (ITGLUE_FA_LINK_KINDS)"],
+    ["39017", "champion", "links to Contacts, which are not enabled"],
     ["39017", "vendor", 'tag-type "Organizations"'],
     ["39017", "licensing", 'tag-type "FlexibleAssetType: 368635"'],
     ["39016", "admin-login", "links to Passwords and is not opened for linking on this server (ITGLUE_FA_LINK_PASSWORD_FIELDS)"],
   ])("type %s: %s is refused", async (type, field, message) => {
     await refused(field, message, { type });
+  });
+
+  it.each([["39018", "contact"], ["39017", "champion"], ["419211", "owner"]])("type %s: %s can be linked once contacts are enabled", async (type, field) => {
+    set({ ITGLUE_FA_LINK_KINDS: "configurations,locations,contacts" });
+    await allowed(field, { type });
+  });
+
+  it("the block list still wins over an enabled contacts kind", async () => {
+    set({ ITGLUE_FA_LINK_KINDS: "contacts", ITGLUE_FA_LINK_BLOCK: "419211" });
+    await refused("owner", "links on asset type 419211 are turned off on this server", { type: "419211" });
   });
 
   it("a field added to the definition works with no settings change", async () => {
@@ -365,10 +375,11 @@ describe("settings that cannot be read", () => {
 
 describe("linkable agrees with the write path", () => {
   const TAG_TYPES = ["Configurations", "configuration", "Configuration Items", "ConfigurationItems", "Locations", "Location", "Passwords", "Password",
-    "Domains", "Contacts", "Documents", "Organizations", "FlexibleAssetType: 368635", "Location: 5", "Passwords5", "Widgets", undefined];
+    "Domains", "Contacts", "Contact", "Contacts: 5", "Documents", "Organizations", "FlexibleAssetType: 368635", "Location: 5", "Passwords5", "Widgets", undefined];
   const SETTINGS: [string, Record<string, string>][] = [
     ["both kinds", {}],
     ["configurations only", { ITGLUE_FA_LINK_KINDS: "configurations" }],
+    ["contacts only", { ITGLUE_FA_LINK_KINDS: "contacts" }],
     ["no kinds", { ITGLUE_FA_LINK_KINDS: "" }],
     ["another field blocked", { ITGLUE_FA_LINK_BLOCK: `${AD}:8000` }],
     ["the field blocked", { ITGLUE_FA_LINK_BLOCK: `${AD}:8200` }],
@@ -385,12 +396,12 @@ describe("linkable agrees with the write path", () => {
     const conf = TAG_TYPES.slice(0, 4);
     const loc = TAG_TYPES.slice(4, 6);
     expect(open).toEqual({
-      "both kinds": [...conf, ...loc], "another field blocked": [...conf, ...loc], "configurations only": conf,
+      "both kinds": [...conf, ...loc], "another field blocked": [...conf, ...loc], "configurations only": conf, "contacts only": ["Contacts", "Contact"],
       "the field opened for passwords": ["Passwords", "Password"],
     }[name] ?? []);
   });
 
-  it("kindOf accepts only plain names of the three supported kinds", () => {
+  it("kindOf accepts only plain names of the supported kinds", () => {
     expect(kindOf("Configuration Items")?.path).toBe("configurations");
     for (const t of ["FlexibleAssetType: 368635", "FlexibleAssetType", "Location: 5", "Passwords5", "Configurations!", "", null, 5]) expect(kindOf(t), String(t)).toBeUndefined();
   });

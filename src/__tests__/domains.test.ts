@@ -112,6 +112,10 @@ describe("list_domains", () => {
     expect(r.text).not.toContain("secret.example");
     expect(JSON.parse(r.text)._hidden_restricted).toBe(1);
   });
+  it("reports a failed read as a tool error, not a protocol error", async () => {
+    install({ gets: [], domainStatus: 404 });
+    expect((await call("list_domains", { organization_id: ORG })).error).toBe(true);
+  });
   it.each(["", "abc", "1/../2", 0])("refuses organization_id %j before any request", async (organization_id) => {
     expect((await call("list_domains", { organization_id })).error).toBe(true);
     expect(mockFetch).not.toHaveBeenCalled();

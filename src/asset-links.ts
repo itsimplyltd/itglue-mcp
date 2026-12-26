@@ -4,7 +4,7 @@
  *
  * Which fields may be linked is decided by linkDecision, the one place that says so, from the live
  * field definitions and these settings:
- *  - ITGLUE_FA_LINK_KINDS = "configurations,locations": the kinds of record that may be linked, on
+ *  - ITGLUE_FA_LINK_KINDS = "configurations,locations,contacts": the kinds of record that may be linked, on
  *    every writable type. Unset or empty: no links at all.
  *  - ITGLUE_FA_LINK_BLOCK = "<type id>;<type id>:<field id>|<field id>": types and fields never linked.
  *  - ITGLUE_FA_LINK_PASSWORD_FIELDS = "<type id>:<field id>|<field id>": the only Passwords fields
@@ -36,10 +36,11 @@ const KINDS = [
   { path: "configurations", label: "Configuration", plural: "Configurations", tagTypes: ["configurations", "configuration", "configurationitems"] },
   { path: "locations", label: "Location", plural: "Locations", tagTypes: ["locations", "location"] },
   { path: "passwords", label: "Password", plural: "Passwords", tagTypes: ["passwords", "password"] },
+  { path: "contacts", label: "Contact", plural: "Contacts", tagTypes: ["contacts", "contact"] },
 ];
 
 /** The kinds ITGLUE_FA_LINK_KINDS may name. Passwords are opened field by field only. */
-const SETTABLE_KINDS = ["configurations", "locations"];
+const SETTABLE_KINDS = ["configurations", "locations", "contacts"];
 
 type LinkKind = (typeof KINDS)[number];
 
@@ -90,7 +91,7 @@ function readPolicy(settings: LinkSettings): LinkPolicy | string {
   const malformed = (env: string, expected: string) =>
     `${env} on this server is malformed (${expected}), so no links can be set or changed until it is fixed`;
   const kinds = (settings.kinds ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (!kinds.every((k) => SETTABLE_KINDS.includes(k))) return malformed(LINK_KINDS_ENV, `it may name only ${SETTABLE_KINDS.join(" and ")}`);
+  if (!kinds.every((k) => SETTABLE_KINDS.includes(k))) return malformed(LINK_KINDS_ENV, `it may name only ${SETTABLE_KINDS.join(", ")}`);
   const block = parseTypeFieldIds(settings.block, true);
   if (block === null) return malformed(LINK_BLOCK_ENV, "expected <type id> or <type id>:<field id>|<field id> entries separated by \";\", each type once");
   const passwordFields = parseTypeFieldIds(settings.passwordFields, false);
@@ -142,7 +143,7 @@ export function linkDecision(settings: LinkSettings, typeId: string, fields: Fie
   const kind = kindOf(field.tagType);
   if (!kind) {
     if (normTagType(field.tagType) === "domains") return no(`"${name}" links to Domains, which are changed only with update_asset_domains`);
-    return no(`"${name}" has ${field.tagType ? `tag-type "${field.tagType}"` : "no tag-type"}, which this tool does not support (Configurations, Locations or Passwords only)`);
+    return no(`"${name}" has ${field.tagType ? `tag-type "${field.tagType}"` : "no tag-type"}, which this tool does not support (Configurations, Locations, Contacts or Passwords only)`);
   }
   if (field.id === null && (blocked || passwordIds)) {
     return no(`IT Glue reported no readable id for "${name}", so it cannot be checked against ${blocked ? LINK_BLOCK_ENV : LINK_PASSWORD_FIELDS_ENV}`);
@@ -223,6 +224,11 @@ export async function checkLinkTargets(
     const attrs = attrsOf(r);
     const status = kind.path === "configurations" ? attrs["configuration-status-name"] : undefined;
     const label = labelOf(kind.path, r.id, r.name, r.username, attrs[CONFIGURATION_TYPE] ?? null, status);
+    // IT Glue does not document a restricted flag on contacts, so one that reports none is refused
+    // rather than taken to be unrestricted.
+    if (kind.path === "contacts" && typeof attrs["restricted"] !== "boolean") {
+      return fail(`${kind.label} ${label} cannot be linked: IT Glue did not say whether it is restricted. Nothing was written.`);
+    }
     if (attrs["archived"] === true) return fail(`${kind.label} ${label} is archived, so it cannot be linked. Nothing was written.`);
     if (typeof status === "string" && status !== "" && status.trim().toLowerCase() !== "active") {
       warnings.push(`${label} has status "${status}", not Active.`);

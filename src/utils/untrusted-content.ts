@@ -104,6 +104,7 @@ export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set<string>([
   "search_configurations",
   "get_configuration",
   "list_domains",
+  "list_contacts",
   "search_locations",
   "get_location",
 

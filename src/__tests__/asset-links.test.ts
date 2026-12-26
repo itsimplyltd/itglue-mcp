@@ -33,6 +33,7 @@ const FIELDS: F[] = [
   { key: "contact", kind: "Tag", tagType: "Contacts" },
   { key: "mystery", kind: "Tag" },
   { key: "on", kind: "Checkbox" },
+  { key: "doc", kind: "Tag", tagType: "Documents" },
 ];
 const BASE: Record<string, unknown> = {
   label: "Main", servers: tag("Configurations", [1, "SRV-01"]), firewall: tag("Configurations", [2, "FW-01"]), on: true,
@@ -50,7 +51,7 @@ interface Opts { gets: unknown[]; fields?: F[]; records?: Record<string, unknown
 function install(o: Opts) {
   const gets = [...o.gets];
   mockFetch.mockImplementation((url: string, init: RequestInit = {}) => {
-    const rec = /\/(configurations|locations|passwords)\/(\d+)/.exec(url);
+    const rec = /\/(configurations|locations|passwords|contacts)\/(\d+)/.exec(url);
     if (rec) {
       const hit = o.records?.[`${rec[1]}/${rec[2]}`];
       return hit ? resp(hit) : resp({ errors: [{ title: "Not found" }] }, 404);
@@ -64,7 +65,7 @@ function install(o: Opts) {
 }
 const patches = () => mockFetch.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === "PATCH");
 const sentTraits = () => JSON.parse((patches()[0][1] as RequestInit).body as string).data.attributes.traits;
-const recordUrls = () => mockFetch.mock.calls.map((c) => String(c[0])).filter((u) => /\/(configurations|locations|passwords)\/\d+/.test(u));
+const recordUrls = () => mockFetch.mock.calls.map((c) => String(c[0])).filter((u) => /\/(configurations|locations|passwords|contacts)\/\d+/.test(u));
 
 async function call(args: Record<string, unknown>) {
   const server = createMcpServer({ apiKey: "test-api-key" });
@@ -120,7 +121,8 @@ describe("update_asset_links fields", () => {
   it.each([
     ["an unknown field", "nope", '"nope" is not a field of this asset type. Use get_flexible_asset_type_fields to see the type\'s current fields.'],
     ["a field that is not a Tag", "label", "not a Tag field"],
-    ["an unsupported tag-type", "contact", 'tag-type "Contacts"'],
+    ["an unsupported tag-type", "doc", 'tag-type "Documents"'],
+    ["a kind this server has not enabled", "contact", "links to Contacts, which are not enabled for linking on this server"],
     ["a missing tag-type", "mystery", "no tag-type"],
   ])("refuses %s", async (_n, field, message) => {
     // A stored value with a supported type is not a fallback for a missing tag-type.
@@ -232,6 +234,59 @@ describe("update_asset_links records to add", () => {
       outputs.push(r.text);
     }
     for (const text of outputs) for (const s of SECRETS) expect(text).not.toContain(s);
+  });
+});
+
+describe("update_asset_links on Contacts fields", () => {
+  const PII = { "first-name": "Jo", notes: "NOTE-SECRET", "contact-emails": [{ value: "jo@secret.example" }], "contact-phones": [{ value: "555-SECRET" }] };
+  const before = { ...BASE, contact: tag("Contacts", [11, "Pat Test"]) };
+  const contact = (attrs: Record<string, unknown> = {}) => ({ "contacts/12": record(12, { name: "Jo Test", restricted: false, ...PII, ...attrs }) });
+  beforeEach(() => { process.env["ITGLUE_FA_LINK_KINDS"] = "configurations,locations,contacts"; });
+
+  it("adds and removes, resends the other links, and shows only names and ids", async () => {
+    install({ gets: [asset(before)], records: contact() });
+    const preview = await edit("contact", { add: [12], remove: [11] });
+    expect(preview.error, preview.text).toBe(false);
+    expect(JSON.parse(preview.text).changes[0]).toMatchObject({ before: ["Pat Test (id 11)"], after: ["Jo Test (id 12)"] });
+    expect(patches()).toHaveLength(0);
+
+    const after = { ...BASE, contact: tag("Contacts", [12, "Jo Test"]) };
+    install({ gets: [asset(before), asset(before), asset(after, T2)], records: contact() });
+    const done = await edit("contact", { add: [12], remove: [11], ...GO });
+    expect(done.error, done.text).toBe(false);
+    expect(sentTraits()).toMatchObject({ contact: [12], servers: [1], firewall: [2] });
+    for (const text of [preview.text, done.text]) expect(text).not.toMatch(/SECRET|secret\.example/);
+  });
+
+  it("removes a contact without reading it", async () => {
+    install({ gets: [asset(before)] });
+    expect((await edit("contact", { remove: [11] })).error).toBe(false);
+    expect(recordUrls()).toHaveLength(0);
+  });
+
+  it.each([
+    ["reports no restricted flag", { restricted: undefined }, "did not say whether it is restricted"],
+    ["reports a restricted flag that is not true or false", { restricted: "false" }, "did not say whether it is restricted"],
+    ["is restricted", { restricted: true }, "could not be read, or is not available to this record"],
+    ["belongs to another organisation", { "organization-id": 56 }, "could not be read, or is not available to this record"],
+    ["names no organisation", { "organization-id": null }, "could not be read, or is not available to this record"],
+    ["is archived", { archived: true }, "is archived"],
+  ])("refuses a contact that %s, on preview and confirm", async (_n, attrs, message) => {
+    for (const go of [{}, GO]) {
+      install({ gets: [asset(before)], records: contact(attrs) });
+      const r = await edit("contact", { add: [12], ...go });
+      expect(r.error).toBe(true);
+      expect(r.text).toContain(message);
+      expect(r.text).toContain("Nothing was written.");
+      expect(r.text).not.toMatch(/SECRET|secret\.example/);
+    }
+    expect(patches()).toHaveLength(0);
+  });
+
+  it("an id is looked up as a contact, never as another kind", async () => {
+    install({ gets: [asset(before)], records: { "configurations/12": record(12, active), "locations/12": record(12) } });
+    expect((await edit("contact", { add: [12] })).error).toBe(true);
+    expect(recordUrls().every((u) => u.includes("/contacts/12"))).toBe(true);
   });
 });
 
