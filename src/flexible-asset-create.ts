@@ -3,10 +3,12 @@
  *
  * Mirrors update_flexible_asset (same type gate, same field definitions, same
  * writable kinds, same value normalisation and verification) and adds a
- * preview token, a required-field check and a duplicate-title guard.
+ * preview token, a required-field check and a duplicate-title guard. Tag fields
+ * are set only through `links`, with the same target checks as update_asset_links.
  */
 import { BLOCKED_VALUES_ENV, blockedValueProblem } from "./blocked-values.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { LINK_FIELDS_ENV, checkLinkTargets, kindOf, parseLinkFields, readIds } from "./asset-links.js";
 import {
   FA_ALLOWED_KINDS,
   checkSelectOption,
@@ -19,6 +21,7 @@ import {
   ok,
   readFields,
   snapshot,
+  tagReadToWrite,
   validateValue,
   type FieldDef,
   type RawClient,
@@ -27,10 +30,14 @@ import {
 } from "./flexible-asset-update.js";
 import { readConfirm } from "./confirm-flag.js";
 import { REFUSED_CREATE_NOTE } from "./rejected-write.js";
+import { rawDocIsRestricted } from "./restricted.js";
 import { consumePreviewToken } from "./token-replay.js";
 import { cardFor, change as cardChange, doneCard } from "./write-card.js";
 
-const NEVER_SET_KINDS = ["Password", "Tag", "Upload"];
+/** A required field of one of these kinds means the type cannot be created at all. */
+const NEVER_SET_KINDS = ["Password", "Upload"];
+export const CREATE_CLIENT_TYPES_ENV = "ITGLUE_FA_CREATE_CLIENT_TYPES";
+const CLIENT_TYPE_ENTRY = /^([1-9]\d*):(all|[1-9]\d*(?:\|[1-9]\d*)*)$/;
 const DUPLICATE_PAGE_SIZE = 1000;
 const DUPLICATE_MAX_PAGES = 20;
 
@@ -53,6 +60,39 @@ export function tokenKey(secretEnv: string | undefined): Buffer {
   return s.length >= MIN_SECRET_LENGTH ? Buffer.from(s, "utf8") : PROCESS_SECRET;
 }
 
+/** Type id to the organisations it may also be created in; null when any entry cannot be read. */
+export function parseCreateClientTypes(setting: string | undefined): Map<string, string[] | "all"> | null {
+  const out = new Map<string, string[] | "all">();
+  for (const entry of (setting ?? "").split(";").map((s) => s.trim()).filter(Boolean)) {
+    const m = CLIENT_TYPE_ENTRY.exec(entry);
+    if (!m || out.has(m[1])) return null;
+    out.set(m[1], m[2] === "all" ? "all" : m[2].split("|"));
+  }
+  return out;
+}
+
+/** The `links` argument as field name-key -> ids, or why it is refused. No value is ever echoed. */
+function readLinks(v: unknown): Map<string, string[]> | string {
+  const out = new Map<string, string[]>();
+  if (v === undefined || v === null) return out;
+  const shape = "links must be an object of Tag field name_key -> list of record ids";
+  if (!isPlainObject(v)) return shape;
+  for (const [key, value] of Object.entries(v)) {
+    if (!/^[a-z0-9-]+$/.test(key)) return shape;
+    const ids = readIds(value, `links.${key}`);
+    if (typeof ids === "string") return ids;
+    if (ids.length === 0) return `links.${key} must hold at least one record id; omit a field you do not want to link`;
+    if (ids.length !== (value as unknown[]).length) return `links.${key} names a record id more than once`;
+    out.set(key, ids);
+  }
+  return out;
+}
+
+/** Order-independent form of the links, for the token. */
+function canonicalLinks(links: Map<string, string[]>): [string, string[]][] {
+  return [...links.keys()].sort().map((k) => [k, [...(links.get(k) as string[])].sort()]);
+}
+
 /**
  * Token = `<issued_at_unix>.<hex hmac-sha256>` over the canonical JSON of the
  * arguments plus issued_at. NOTE: the server receives no caller identity, so
@@ -65,6 +105,7 @@ function signToken(
   typeId: string,
   traits: Record<string, unknown>,
   allowDuplicate: boolean,
+  links: Map<string, string[]>,
   issuedAt: number
 ): string {
   const sorted: Record<string, unknown> = {};
@@ -74,6 +115,7 @@ function signToken(
     flexible_asset_type_id: typeId,
     traits: sorted,
     allow_duplicate: allowDuplicate,
+    ...(links.size > 0 ? { links: canonicalLinks(links) } : {}),
     issued_at: issuedAt,
   });
   return `${issuedAt}.${createHmac("sha256", key).update(canonical).digest("hex")}`;
@@ -87,7 +129,8 @@ function checkToken(
   organizationId: string,
   typeId: string,
   traits: Record<string, unknown>,
-  allowDuplicate: boolean
+  allowDuplicate: boolean,
+  links: Map<string, string[]>
 ): string | null {
   const m = typeof supplied === "string" ? /^(\d{1,12})\.([0-9a-f]{64})$/.exec(supplied) : null;
   if (!m) {
@@ -100,7 +143,7 @@ function checkToken(
   if (nowSeconds - issuedAt > PREVIEW_TOKEN_TTL_SECONDS) {
     return `the preview_token has expired (valid for ${PREVIEW_TOKEN_TTL_SECONDS} seconds): run the preview again; nothing was written`;
   }
-  const expected = Buffer.from(signToken(key, organizationId, typeId, traits, allowDuplicate, issuedAt));
+  const expected = Buffer.from(signToken(key, organizationId, typeId, traits, allowDuplicate, links, issuedAt));
   const got = Buffer.from(supplied as string);
   if (expected.length !== got.length || !timingSafeEqual(expected, got)) {
     return "the preview_token does not match these arguments (or was not issued by this server): run the preview first and pass its preview_token; nothing was written";
@@ -112,15 +155,18 @@ function titleKey(s: string): string {
   return s.trim().toLowerCase();
 }
 
-/** Existing records in this organisation + type whose title equals the wanted one. */
+/**
+ * Existing records in this organisation + type compared with the wanted title fields.
+ * matches: every one equal. near: every one filled in on the record is equal, but at least one is blank there.
+ */
 async function findDuplicates(
   client: RawClient,
   organizationId: string,
   typeId: string,
-  title: FieldDef,
-  wanted: string
-): Promise<string[]> {
+  wanted: [string, string][]
+): Promise<{ matches: string[]; near: string[] }> {
   const matches: string[] = [];
+  const near: string[] = [];
   for (let page = 1; page <= DUPLICATE_MAX_PAGES; page++) {
     const doc: RawDoc = await client.getRaw("/flexible_assets", {
       filter: { flexibleAssetTypeId: typeId, organizationId },
@@ -129,10 +175,15 @@ async function findDuplicates(
     const list = Array.isArray(doc.data) ? doc.data : [doc.data];
     for (const r of list) {
       const traits = r.attributes?.["traits"];
-      const v = isPlainObject(traits) ? traits[title.nameKey] : undefined;
-      if (typeof v === "string" && titleKey(v) === wanted) matches.push(String(r.id));
+      const found = wanted.map(([key, want]) => {
+        const v = isPlainObject(traits) ? traits[key] : undefined;
+        if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) return "blank";
+        return typeof v === "string" && titleKey(v) === want ? "same" : "different";
+      });
+      if (found.includes("different") || !found.includes("same")) continue;
+      (found.includes("blank") ? near : matches).push(String(r.id));
     }
-    if (list.length < DUPLICATE_PAGE_SIZE) return matches;
+    if (list.length < DUPLICATE_PAGE_SIZE) return { matches, near };
   }
   throw new Error(`the duplicate check stopped after ${DUPLICATE_MAX_PAGES} pages; too many records to check safely`);
 }
@@ -143,6 +194,7 @@ export async function createFlexibleAsset(
   writableTypeIdsEnv: string | undefined,
   createOrgIdsEnv?: string | undefined,
   tokenSecretEnv?: string | undefined,
+  settings: { clientTypes?: string | undefined; linkFields?: string | undefined } = {},
   now: () => number = Date.now
 ): Promise<ToolResult> {
   const orgStr = String(args?.["organization_id"] ?? "");
@@ -159,6 +211,9 @@ export async function createFlexibleAsset(
   const allowDuplicate = args?.["allow_duplicate"] === true;
   const suppliedToken = typeof args?.["preview_token"] === "string" ? (args["preview_token"] as string) : undefined;
 
+  const links = readLinks(args?.["links"]);
+  if (typeof links === "string") return fail(`${links}. Nothing was written.`);
+
   // 1. Type gate (empty/unset = refuse everything).
   const allowedTypes = (writableTypeIdsEnv ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   if (!allowedTypes.includes(typeStr)) {
@@ -167,22 +222,37 @@ export async function createFlexibleAsset(
     );
   }
 
-  // 1b. Organisation gate, create only (unset/empty = refuse everywhere).
+  // 1b. Organisation gate, create only: the organisation is listed for every writable type, or
+  // this type is opened for it. Neither setting = refuse everywhere.
   const allowedOrgs = (createOrgIdsEnv ?? "").split(",").map((x) => x.trim()).filter(Boolean);
   if (!allowedOrgs.includes(orgStr)) {
-    return fail(
-      `organisation ${orgStr} is not enabled for creating flexible assets (ITGLUE_FA_CREATE_ORG_IDS). Nothing was written.`
-    );
+    const clientTypes = parseCreateClientTypes(settings.clientTypes);
+    const orgs = clientTypes?.get(typeStr);
+    if (orgs !== "all" && !orgs?.includes(orgStr)) {
+      const malformed = clientTypes === null ? ` ${CREATE_CLIENT_TYPES_ENV} on this server is malformed, so it grants nothing until it is fixed.` : "";
+      return fail(
+        `organisation ${orgStr} is not enabled for creating flexible assets of type ${typeStr} (ITGLUE_FA_CREATE_ORG_IDS, ${CREATE_CLIENT_TYPES_ENV}).${malformed} Nothing was written.`
+      );
+    }
   }
 
   // The token is verified (signature, expiry, skew) before any network call.
   const key = tokenKey(tokenSecretEnv);
   const nowSeconds = Math.floor(now() / 1000);
   if (confirm) {
-    const refusal = checkToken(key, suppliedToken, nowSeconds, orgStr, typeStr, requested, allowDuplicate);
+    const refusal = checkToken(key, suppliedToken, nowSeconds, orgStr, typeStr, requested, allowDuplicate, links);
     if (refusal) return fail(refusal);
   }
-  const token = signToken(key, orgStr, typeStr, requested, allowDuplicate, nowSeconds);
+  const token = signToken(key, orgStr, typeStr, requested, allowDuplicate, links, nowSeconds);
+
+  // The organisation is always read, so the caller sees where the record will go.
+  let orgName: string | null = null;
+  try {
+    const doc = await client.getRaw(`/organizations/${orgStr}`);
+    const name = (Array.isArray(doc.data) ? doc.data[0] : doc.data)?.attributes?.["name"];
+    if (!rawDocIsRestricted(doc) && typeof name === "string" && name !== "") orgName = name;
+  } catch { /* refused below */ }
+  if (orgName === null) return fail(`organisation ${orgStr} could not be read, so nothing can be created in it. Nothing was written.`);
 
   // 2. Field definitions and validation.
   const fields = await readFields(client, typeStr);
@@ -192,6 +262,9 @@ export async function createFlexibleAsset(
   for (const [key, value] of Object.entries(requested)) {
     const f = byKey.get(key);
     if (!f) return fail(`"${key}" is not a field of this asset type. Use the kebab-case name-key. Nothing was written.`);
+    if (f.kind === "Tag") {
+      return fail(`field "${key}" is a Tag field; it cannot be set in traits. Supply record ids in \`links\` instead. Nothing was written.`);
+    }
     if (NEVER_SET_KINDS.includes(f.kind)) {
       return fail(`field "${key}" is a ${f.kind} field; ${f.kind} traits can never be supplied by this tool. Nothing was written.`);
     }
@@ -209,8 +282,36 @@ export async function createFlexibleAsset(
   const blocked = blockedValueProblem(process.env[BLOCKED_VALUES_ENV], typeStr, byKey.keys(), requested);
   if (blocked) return fail(`${blocked}. Nothing was written.`);
 
+  const linkFields = parseLinkFields(settings.linkFields);
+  if (links.size > 0 && linkFields === null) {
+    return fail(`${LINK_FIELDS_ENV} on this server is malformed, so no links can be set until it is fixed. Nothing was written.`);
+  }
+  const linkable = linkFields?.get(typeStr) ?? [];
+  const planned: { field: FieldDef; kind: NonNullable<ReturnType<typeof kindOf>>; ids: string[] }[] = [];
+  for (const [name, ids] of links) {
+    const field = byKey.get(name);
+    if (!field) return fail(`links names "${name}", which is not a field of this asset type. Nothing was written.`);
+    if (field.kind !== "Tag") return fail(`"${name}" is a ${field.kind} field, not a Tag field. Nothing was written.`);
+    if (!linkable.includes(name)) {
+      return fail(`"${name}" is not a field this tool may set links on for this asset type (${LINK_FIELDS_ENV}). Nothing was written.`);
+    }
+    const kind = kindOf(field.tagType);
+    if (!kind) {
+      return fail(`"${name}" has ${field.tagType ? `tag-type "${field.tagType}"` : "no tag-type"}, which this tool does not support (Configurations, Locations or Passwords only). Nothing was written.`);
+    }
+    planned.push({ field, kind, ids });
+  }
+
   for (const f of fields) {
     if (!f.required) continue;
+    if (f.kind === "Tag") {
+      if (links.has(f.nameKey)) continue;
+      return fail(
+        linkable.includes(f.nameKey) && kindOf(f.tagType)
+          ? `required field "${f.nameKey}" is a Tag field and was not supplied; supply it in \`links\`. Nothing was written.`
+          : `required field "${f.nameKey}" is a Tag field this tool may not set links on, so this asset type cannot be created with it. Nothing was written.`
+      );
+    }
     if (NEVER_SET_KINDS.includes(f.kind)) {
       return fail(
         `required field "${f.nameKey}" is a ${f.kind} field, which this tool cannot set; this asset type cannot be created with it. Nothing was written.`
@@ -222,42 +323,83 @@ export async function createFlexibleAsset(
     }
   }
 
+  // 2b. Link targets: the same checks as update_asset_links, on preview and again on confirm.
+  const linkIds: Record<string, number[]> = {};
+  const linkLabels: Record<string, string[]> = {};
+  const linkWarnings: string[] = [];
+  for (const p of planned) {
+    const checked = await checkLinkTargets(client, p.kind, p.ids, orgStr);
+    if ("content" in checked) return checked;
+    linkIds[p.field.nameKey] = checked.records.map((r) => r.id);
+    linkLabels[p.field.nameKey] = checked.records.map((r) => r.label);
+    linkWarnings.push(...checked.warnings);
+  }
+  const linkOutput = links.size > 0 ? { links: linkLabels } : {};
+  const passwordWarnings = (verb: "will be" | "was") =>
+    fields.filter((f) => f.kind === "Password").map((f) =>
+      `Password field "${f.nameKey}"${f.label ? ` (${f.label})` : ""} ${verb} left empty: passwords are never accepted by this tool, so fill it in by hand in IT Glue. Never put a password or key in any other field, such as notes.`);
+
   // 3. Body: supplied traits, plus unsupplied checkboxes as explicit false.
-  const sent: Record<string, unknown> = { ...requested };
+  const sent: Record<string, unknown> = { ...requested, ...linkIds };
   for (const f of fields) {
     if (f.kind === "Checkbox" && !(f.nameKey in sent)) sent[f.nameKey] = false;
   }
 
-  // 4. Duplicate guard.
-  const titleField = fields.find((f) => f.useForTitle);
-  let duplicate: { checked: boolean; note?: string; matchingIds?: string[] };
-  if (!titleField) {
+  // 4. Duplicate guard. A title can be made of several fields; only supplied text can be compared.
+  const titleFields = fields.filter((f) => f.useForTitle);
+  const compared = titleFields.flatMap((f): [string, string][] => {
+    const v = sent[f.nameKey];
+    return typeof v === "string" && v.trim() !== "" ? [[f.nameKey, titleKey(v)]] : [];
+  });
+  const names = (keys: string[]) => keys.map((k) => `"${k}"`).join(", ");
+  const skipped = titleFields.map((f) => f.nameKey).filter((k) => !compared.some(([key]) => key === k));
+  let duplicate: { checked: boolean; note?: string; matchingIds?: string[]; possibleIds?: string[] };
+  let nearWarning: string | null = null;
+  let titleWarning: string | null = null;
+  if (titleFields.length === 0) {
     duplicate = { checked: false, note: "This asset type has no use-for-title field, so no duplicate check was possible." };
+  } else if (compared.length === 0) {
+    titleWarning = `The title field(s) ${names(skipped)} had no text value supplied, so no duplicate check was possible.`;
+    duplicate = { checked: false, note: titleWarning };
   } else {
-    const wantedRaw = sent[titleField.nameKey];
-    if (typeof wantedRaw !== "string" || wantedRaw.trim() === "") {
-      duplicate = { checked: false, note: `The title field "${titleField.nameKey}" was not supplied, so no duplicate check was possible.` };
-    } else {
-      let ids: string[];
-      try {
-        ids = await findDuplicates(client, orgStr, typeStr, titleField, titleKey(wantedRaw));
-      } catch (e) {
-        return fail(`could not run the duplicate check: ${e instanceof Error ? e.message : String(e)}. Nothing was written.`);
-      }
-      duplicate = { checked: true, matchingIds: ids };
+    let found: { matches: string[]; near: string[] };
+    try {
+      found = await findDuplicates(client, orgStr, typeStr, compared);
+    } catch (e) {
+      return fail(`could not run the duplicate check: ${e instanceof Error ? e.message : String(e)}. Nothing was written.`);
     }
+    if (skipped.length > 0) {
+      titleWarning = `Only part of the title was compared for duplicates (${names(compared.map(([k]) => k))}); ${names(skipped)} was not compared. Search for the record in IT Glue if unsure.`;
+    }
+    if (found.near.length > 0) {
+      nearWarning = `${found.near.length} existing record(s) may be the same record (ids ${found.near.join(", ")}): the title fields filled in there match, but another title field is blank. Compare them in IT Glue.`;
+    }
+    duplicate = {
+      checked: true,
+      matchingIds: found.matches,
+      ...(found.near.length > 0 ? { possibleIds: found.near } : {}),
+      ...(titleWarning ? { note: titleWarning } : {}),
+    };
   }
   const dupIds = duplicate.matchingIds ?? [];
   const isDuplicate = dupIds.length > 0;
 
-  const cardChanges = Object.entries(sent).map(([k, v]) => cardChange(k, null, v));
+  const warningsFor = (verb: "will be" | "was") => [...linkWarnings, ...passwordWarnings(verb), ...(titleWarning ? [titleWarning] : []), ...(nearWarning ? [nearWarning] : [])];
+  const warningOutput = (verb: "will be" | "was") => {
+    const list = warningsFor(verb);
+    return list.length > 0 ? { warnings: list } : {};
+  };
+  const cardChanges = [
+    cardChange("organization", null, `${orgName} (id ${orgStr})`, "Organisation"),
+    ...Object.entries(sent).map(([k, v]) => cardChange(k, null, linkLabels[k]?.join("; ") ?? v)),
+  ];
   const cardWarnings: string[] = [];
   if (isDuplicate) cardWarnings.push(`${dupIds.length} existing record(s) in this organisation already have this title (ids ${dupIds.join(", ")}).`);
   const unv = unvalidatedSelectOutput(unvalidated).warning;
   if (unv) cardWarnings.push(unv);
-  const titleVal = titleField && typeof sent[titleField.nameKey] === "string" ? (sent[titleField.nameKey] as string) : null;
-  const makeCard = (args2: Record<string, unknown> | null, url: string | null) =>
-    cardFor("create", "flexible asset", titleVal, url, cardChanges, cardWarnings, args2);
+  const titleVal = compared.length > 0 ? (sent[compared[0][0]] as string) : null;
+  const makeCard = (args2: Record<string, unknown> | null, url: string | null, verb: "will be" | "was" = "will be") =>
+    cardFor("create", "flexible asset", titleVal, url, cardChanges, [...cardWarnings, ...warningsFor(verb)], args2);
 
   // 5. Preview.
   if (!confirm) {
@@ -265,8 +407,11 @@ export async function createFlexibleAsset(
       preview: true,
       written: false,
       organization_id: orgStr,
+      organization_name: orgName,
       flexible_asset_type_id: typeStr,
       traits: sent,
+      ...linkOutput,
+      ...warningOutput("will be"),
       duplicateCheck: duplicate,
       duplicateWarning: isDuplicate
         ? `${dupIds.length} existing record(s) in this organisation already have this title (ids ${dupIds.join(", ")}). Confirm will be refused unless allow_duplicate=true (a different allow_duplicate gives a different preview_token).`
@@ -275,7 +420,7 @@ export async function createFlexibleAsset(
       ...unvalidatedSelectOutput(unvalidated),
       note: "Nothing was written. Call again with the same arguments plus confirm=true and preview_token to create.",
       _card: makeCard(
-        { organization_id: args?.["organization_id"], flexible_asset_type_id: args?.["flexible_asset_type_id"], traits: requested, ...(allowDuplicate ? { allow_duplicate: true } : {}), confirm: true, preview_token: token },
+        { organization_id: args?.["organization_id"], flexible_asset_type_id: args?.["flexible_asset_type_id"], traits: requested, ...(links.size > 0 ? { links: args?.["links"] } : {}), ...(allowDuplicate ? { allow_duplicate: true } : {}), confirm: true, preview_token: token },
         null
       ),
     });
@@ -302,13 +447,13 @@ export async function createFlexibleAsset(
       },
     });
     const id = idOf(created?.id);
-    if (id === null) return fail("IT Glue accepted the create but returned no usable id; check IT Glue for the new record before retrying.");
+    if (id === null) return fail("IT Glue accepted the create but returned no usable id; search IT Glue for the new record before retrying.");
     createdId = String(id);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const rejected = /\(4\d\d\)/.test(msg);
     return fail(
-      `IT Glue rejected the create: ${msg}. ${rejected ? REFUSED_CREATE_NOTE : "The outcome is unknown; search for the record before retrying."}`
+      `${rejected ? "IT Glue rejected the create" : "The create call failed"}: ${msg}. ${rejected ? REFUSED_CREATE_NOTE : "The outcome is unknown; search for the record before retrying."}`
     );
   }
 
@@ -326,7 +471,15 @@ export async function createFlexibleAsset(
     if (orgAttr !== undefined && String(orgAttr) !== orgStr) diffs.push(`organization-id: expected ${orgStr} but found ${String(orgAttr)}`);
     for (const [k, want] of Object.entries(sent)) {
       const f = byKey.get(k) as FieldDef;
-      const got = after.traits[k];
+      let got = after.traits[k];
+      // A Tag field reads back as { type, values }. A value that is not ids is never printed.
+      if (f.kind === "Tag" && got !== undefined && got !== null) {
+        got = tagReadToWrite(got);
+        if (got === null) {
+          diffs.push(`${k}: tag value after create cannot be read back as ids`);
+          continue;
+        }
+      }
       if (JSON.stringify(norm(f.kind, got)) !== JSON.stringify(norm(f.kind, want))) {
         diffs.push(`${k}: expected ${JSON.stringify(want)} but found ${JSON.stringify(got ?? null)}`);
       }
@@ -335,17 +488,17 @@ export async function createFlexibleAsset(
     diffs = [`could not re-read the new record: ${e instanceof Error ? e.message : String(e)}`];
   }
   const verification = { verified: diffs.length === 0, differences: diffs };
-  const doneC = doneCard(makeCard(null, url), { written: true, verified: diffs.length === 0, differences: diffs, id: createdId });
+  const doneC = doneCard(makeCard(null, url, "was"), { written: true, verified: diffs.length === 0, differences: diffs, id: createdId });
   if (diffs.length > 0) {
     return {
       content: [
         {
           type: "text",
-          text: `CREATED BUT VERIFICATION FAILED (new asset id ${createdId}): ${diffs.join("; ")}\n${JSON.stringify({ id: createdId, url, verification, ...unvalidatedSelectOutput(unvalidated), _card: doneC }, null, 2)}`,
+          text: `CREATED BUT VERIFICATION FAILED (new asset id ${createdId}): ${diffs.join("; ")}\n${JSON.stringify({ id: createdId, url, verification, ...warningOutput("was"), ...unvalidatedSelectOutput(unvalidated), _card: doneC }, null, 2)}`,
         },
       ],
       isError: true,
     };
   }
-  return ok({ written: true, id: createdId, url, organization_id: orgStr, flexible_asset_type_id: typeStr, traits: sent, verification, ...unvalidatedSelectOutput(unvalidated), _card: doneC });
+  return ok({ written: true, id: createdId, url, organization_id: orgStr, organization_name: orgName, flexible_asset_type_id: typeStr, traits: sent, ...linkOutput, ...warningOutput("was"), verification, ...unvalidatedSelectOutput(unvalidated), _card: doneC });
 }

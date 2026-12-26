@@ -138,7 +138,7 @@ export function idOf(x: unknown): string | number | null {
  * Read shape of a Tag trait -> write shape (one id, or an array of ids).
  * Returns null when the value cannot be converted unambiguously.
  */
-function tagReadToWrite(v: unknown): unknown {
+export function tagReadToWrite(v: unknown): unknown {
   if (isPlainObject(v) && Array.isArray(v["values"])) {
     const ids = v["values"].map(idOf);
     return ids.every((i) => i !== null) ? ids : null;

@@ -27,7 +27,7 @@ const KINDS = [
   { path: "passwords", label: "Password", tagTypes: ["passwords", "password"] },
 ];
 
-const kindOf = (tagType: unknown) => {
+export const kindOf = (tagType: unknown) => {
   if (typeof tagType !== "string") return undefined;
   const n = tagType.toLowerCase().replace(/[^a-z]/g, "");
   return KINDS.find((k) => k.tagTypes.includes(n));
@@ -45,7 +45,7 @@ export function parseLinkFields(setting: string | undefined): Map<string, string
 }
 
 /** Deduplicated record ids, or why the list is refused. */
-function readIds(v: unknown, label: string): string[] | string {
+export function readIds(v: unknown, label: string): string[] | string {
   if (v === undefined || v === null) return [];
   if (!Array.isArray(v)) return `${label} must be a list of record ids`;
   if (v.length > MAX_IDS) return `${label} takes at most ${MAX_IDS} ids`;
@@ -57,6 +57,8 @@ function readIds(v: unknown, label: string): string[] | string {
   }
   return [...out];
 }
+
+type LinkKind = (typeof KINDS)[number];
 
 interface Linked {
   id: string | number;
@@ -72,6 +74,49 @@ function labelOf(path: string, id: string | number, name: unknown, username: unk
   if (typeof status === "string" && status !== "") parts.push(status);
   if (path === "passwords" && typeof username === "string" && username !== "") parts.push(`username ${username}`);
   return `${typeof name === "string" && name !== "" ? name : "(unnamed)"} (${parts.join(", ")})`;
+}
+
+/**
+ * The only way an id gets to be linked: every record is read by id and checked. Shared by
+ * update_asset_links and create_flexible_asset.
+ */
+export async function checkLinkTargets(
+  client: Pick<RawClient, "getRaw">,
+  kind: LinkKind,
+  ids: string[],
+  organizationId: string
+): Promise<{ records: { id: number; label: string }[]; warnings: string[] } | ToolResult> {
+  const reads: Awaited<ReturnType<typeof readEndpoint>>[] = [];
+  for (let i = 0; i < ids.length; i += READ_BATCH) {
+    reads.push(...await Promise.all(ids.slice(i, i + READ_BATCH).map((id) => readEndpoint(client, kind.path, id, false))));
+  }
+  // One wording for unreadable, restricted and other-organisation, so the tool cannot be used to probe.
+  // A personal password belongs to one user, so it is refused with the same wording.
+  const bad = reads.findIndex((r) =>
+    typeof r === "string" || r.org !== organizationId || (kind.path === "passwords" && attrsOf(r)["personal"] === true));
+  if (bad >= 0) {
+    return fail(`${kind.label} ${ids[bad]} cannot be linked: it could not be read, or is not available to this record. Nothing was written.`);
+  }
+
+  const records: { id: number; label: string }[] = [];
+  const warnings: string[] = [];
+  for (const r of reads) {
+    if (typeof r === "string") continue; // refused above
+    const attrs = attrsOf(r);
+    const status = kind.path === "configurations" ? attrs["configuration-status-name"] : undefined;
+    const label = labelOf(kind.path, r.id, r.name, r.username, status);
+    if (attrs["archived"] === true) return fail(`${kind.label} ${label} is archived, so it cannot be linked. Nothing was written.`);
+    if (typeof status === "string" && status !== "" && status.trim().toLowerCase() !== "active") {
+      warnings.push(`${label} has status "${status}", not Active.`);
+    }
+    const attachedTo = attrs["resource-id"];
+    if (kind.path === "passwords" && attachedTo !== undefined && attachedTo !== null && attachedTo !== "") {
+      const other = attrs["cached-resource-name"];
+      warnings.push(`${label} is attached to ${typeof other === "string" && other !== "" ? `another record: "${other}"` : "another record"}.`);
+    }
+    records.push({ id: Number(r.id), label });
+  }
+  return { records, warnings };
 }
 
 export async function updateAssetLinks(
@@ -133,35 +178,10 @@ export async function updateAssetLinks(
     });
     for (const id of remove) if (!isLinked(id)) warnings.push(`id ${id} is not on this record.`);
 
-    const reads: Awaited<ReturnType<typeof readEndpoint>>[] = [];
-    for (let i = 0; i < wanted.length; i += READ_BATCH) {
-      reads.push(...await Promise.all(wanted.slice(i, i + READ_BATCH).map((id) => readEndpoint(client, kind.path, id, false))));
-    }
-    // One wording for unreadable, restricted and other-organisation, so the tool cannot be used to probe.
-    // A personal password belongs to one user, so it is refused with the same wording.
-    const bad = reads.findIndex((r) =>
-      typeof r === "string" || r.org !== ctx.organizationId || (kind.path === "passwords" && attrsOf(r)["personal"] === true));
-    if (bad >= 0) {
-      return fail(`${kind.label} ${wanted[bad]} cannot be linked: it could not be read, or is not available to this record. Nothing was written.`);
-    }
-
-    const added: Linked[] = [];
-    for (const r of reads) {
-      if (typeof r === "string") continue; // refused above
-      const attrs = attrsOf(r);
-      const status = kind.path === "configurations" ? attrs["configuration-status-name"] : undefined;
-      const label = labelOf(kind.path, r.id, r.name, r.username, status);
-      if (attrs["archived"] === true) return fail(`${kind.label} ${label} is archived, so it cannot be linked. Nothing was written.`);
-      if (typeof status === "string" && status !== "" && status.trim().toLowerCase() !== "active") {
-        warnings.push(`${label} has status "${status}", not Active.`);
-      }
-      const attachedTo = attrs["resource-id"];
-      if (kind.path === "passwords" && attachedTo !== undefined && attachedTo !== null && attachedTo !== "") {
-        const other = attrs["cached-resource-name"];
-        warnings.push(`${label} is attached to ${typeof other === "string" && other !== "" ? `another record: "${other}"` : "another record"}.`);
-      }
-      added.push({ id: Number(r.id), label });
-    }
+    const checked = await checkLinkTargets(client, kind, wanted, ctx.organizationId);
+    if ("content" in checked) return checked;
+    const added = checked.records;
+    warnings.push(...checked.warnings);
 
     const kept = linked.filter((l) => !remove.includes(String(l.id)));
     const after = [...kept, ...added];
