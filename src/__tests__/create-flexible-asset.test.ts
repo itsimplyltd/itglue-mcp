@@ -79,6 +79,7 @@ interface RouteOpts {
 function route(opts: RouteOpts = {}) {
   mockFetch.mockImplementation((url: string, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
+    if (url.includes("/organizations/")) return resp({ data: { id: ORG, type: "organizations", attributes: { name: "Org" } } });
     if (url.includes("/flexible_asset_types/")) return resp(opts.fields ?? fieldsDoc());
     if (method === "POST") return resp(assetDoc({}));
     if (url.includes(`/flexible_assets/${NEW_ID}`)) return resp(assetDoc(opts.readBack ?? {}));
@@ -165,11 +166,19 @@ describe("create_flexible_asset", () => {
     expect(r.text).toContain("does not write");
   });
 
-  it.each(["contact", "admin-login", "contract-file"])("refuses a %s key (Tag, Password, Upload)", async (key) => {
+  it.each(["admin-login", "contract-file"])("refuses a %s key (Password, Upload)", async (key) => {
     route();
     const r = await call(base({ ...GOOD, [key]: "x" }));
     expect(r.error).toBe(true);
     expect(r.text).toContain("can never be supplied");
+    expect(posts()).toHaveLength(0);
+  });
+
+  it("refuses a Tag key in traits", async () => {
+    route();
+    const r = await call(base({ ...GOOD, contact: "x" }));
+    expect(r.error).toBe(true);
+    expect(r.text).toContain("links");
     expect(posts()).toHaveLength(0);
   });
 

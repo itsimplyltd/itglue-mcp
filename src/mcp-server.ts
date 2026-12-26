@@ -26,7 +26,7 @@ import { invalidIdArgument, positiveIntId } from "./id-guard.js";
 import { listDomains, updateAssetDomains, DOMAIN_TYPES_ENV } from "./domains.js";
 import { updateAssetLinks, LINK_FIELDS_ENV } from "./asset-links.js";
 import { updateFlexibleAsset, type RawDoc, type ToolResult } from "./flexible-asset-update.js";
-import { createFlexibleAsset } from "./flexible-asset-create.js";
+import { createFlexibleAsset, CREATE_CLIENT_TYPES_ENV } from "./flexible-asset-create.js";
 import { getFlexibleAssetTypeFields } from "./flexible-asset-fields.js";
 import {
   archiveConfiguration,
@@ -2069,7 +2069,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       {
         name: "get_flexible_asset_type_fields",
         description:
-          "Describe the fields of one flexible asset type so you can build the traits for create_flexible_asset and update_flexible_asset. Returns the type name and, per field in order: name_key (the kebab-case key those tools accept), label, kind, required, use_for_title, options (Select fields only), links_to (Tag fields only: what the field links to, or null) and settable (whether create_flexible_asset / update_flexible_asset can set it; false for Tag, Password, Upload and Header fields; some Tag links can be changed with update_asset_links or update_asset_domains). Reads field definitions only, never any record data, and changes nothing. Get the type id from list_flexible_asset_types.",
+          "Describe the fields of one flexible asset type so you can build the traits for create_flexible_asset and update_flexible_asset. Returns the type name and, per field in order: name_key (the kebab-case key those tools accept), label, kind, required, use_for_title, options (Select fields only), links_to (Tag fields only: what the field links to, or null) and settable (whether create_flexible_asset / update_flexible_asset can set it; false for Tag, Password, Upload and Header fields; where the server enables it, some Tag links can be set with create_flexible_asset's `links` or changed with update_asset_links or update_asset_domains). Reads field definitions only, never any record data, and changes nothing. Get the type id from list_flexible_asset_types.",
         inputSchema: {
           type: "object",
           properties: {
@@ -2134,7 +2134,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       {
         name: "create_flexible_asset",
         description:
-          "Create a new flexible asset. PREVIEW BY DEFAULT: validates everything, returns the exact traits that would be sent, any duplicate-title warning and a preview_token, and writes nothing. To create, call again with the same arguments plus confirm=true AND preview_token (required; refused if missing or if any argument changed). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS and organisations listed in ITGLUE_FA_CREATE_ORG_IDS. The preview_token is an HMAC that expires after 10 minutes. Every required field must be supplied; a type with a required Tag, Password or Upload field cannot be created by this tool. Settable field kinds: Text, Textbox, Number, Date, Select, Checkbox (Checkboxes not supplied are sent as false). Tag, Password and Upload keys are refused. If an existing record of the same type in the same organisation has the same title (the type's use-for-title field; trimmed, case-insensitive), confirm is refused unless allow_duplicate=true. After creating, the new record is re-read and every supplied trait is verified.",
+          "Create a new flexible asset. PREVIEW BY DEFAULT: validates everything, returns the exact traits that would be sent, any duplicate-title warning and a preview_token, and writes nothing. To create, call again with the same arguments plus confirm=true AND preview_token (required; refused if missing or if any argument changed). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS, in organisations listed in ITGLUE_FA_CREATE_ORG_IDS or opened for that type in ITGLUE_FA_CREATE_CLIENT_TYPES. The organisation is read and its name shown in the preview. The preview_token is an HMAC that expires after 10 minutes. Every required field must be supplied; a type with a required Password or Upload field cannot be created by this tool. Settable traits: Text, Textbox, Number, Date, Select, Checkbox (Checkboxes not supplied are sent as false). Tag fields are set only through `links` (ids of EXISTING records in the same organisation that are neither restricted nor archived; only fields listed in ITGLUE_FA_LINK_FIELDS, Configurations, Locations or Passwords). Passwords are never accepted: Password fields are left empty, with a warning to fill them in by hand in IT Glue. If an existing record of the same type in the same organisation has the same title (the type's use-for-title fields that are supplied as text; trimmed, case-insensitive), confirm is refused unless allow_duplicate=true. After creating, the new record is re-read and every supplied trait and link is verified. If the create fails or its result is unclear, search for the record before retrying.",
         inputSchema: {
           type: "object",
           properties: {
@@ -2143,6 +2143,11 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
             traits: {
               type: "object",
               description: "Trait name-key (kebab-case, as defined on the asset type) to value. Checkbox: boolean; Number: number; Date: YYYY-MM-DD; others: string.",
+            },
+            links: {
+              type: "object",
+              additionalProperties: { type: "array", items: { type: ["string", "number"] } },
+              description: "Tag field name-key to the ids of existing records to link (positive integers, no duplicates, at most 50 per field), for example {\"location\": [123]}. Get ids from search_configurations, search_locations or search_passwords.",
             },
             confirm: { type: "boolean", description: "Set true to actually create; requires preview_token. Default false returns a preview only." },
             preview_token: { type: "string", description: "Required with confirm=true: the preview_token returned by a preview with identical arguments." },
@@ -3210,7 +3215,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           args as Record<string, unknown> | undefined,
           process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
           process.env.ITGLUE_FA_CREATE_ORG_IDS,
-          process.env.ITGLUE_FA_TOKEN_SECRET
+          process.env.ITGLUE_FA_TOKEN_SECRET,
+          { clientTypes: process.env[CREATE_CLIENT_TYPES_ENV], linkFields: process.env[LINK_FIELDS_ENV] }
         );
 
       case "search_user_metrics": {

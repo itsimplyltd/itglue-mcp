@@ -561,6 +561,7 @@ describe("flexible asset tools carry the same card", () => {
   it("create_flexible_asset: preview card carries the token in confirmArgs", async () => {
     install([
       { method: "GET", re: /\/flexible_asset_types\/900\/relationships\/flexible_asset_fields/, reply: () => ({ body: fieldsBody }) },
+      { method: "GET", re: /\/organizations\/1$/, reply: () => ({ body: { data: { id: "1", type: "organizations", attributes: { name: "Fake Org" } } } }) },
       { method: "GET", re: /\/flexible_assets\?/, reply: () => ({ body: { data: [] } }) },
     ]);
     const client = await connect();
