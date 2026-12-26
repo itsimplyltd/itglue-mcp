@@ -24,7 +24,7 @@ import { applyUntrustedContentMarkers } from "./utils/untrusted-content.js";
 import { applyRestrictedFilter, parentRestrictionRefusal, rawDocIsRestricted, restrictedRefusal } from "./restricted.js";
 import { invalidIdArgument, positiveIntId } from "./id-guard.js";
 import { listDomains, updateAssetDomains, DOMAIN_TYPES_ENV } from "./domains.js";
-import { updateAssetLinks, LINK_FIELDS_ENV } from "./asset-links.js";
+import { linkSettingsFrom, updateAssetLinks } from "./asset-links.js";
 import { updateFlexibleAsset, type RawDoc, type ToolResult } from "./flexible-asset-update.js";
 import { createFlexibleAsset, CREATE_CLIENT_TYPES_ENV } from "./flexible-asset-create.js";
 import { getFlexibleAssetTypeFields } from "./flexible-asset-fields.js";
@@ -2069,7 +2069,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       {
         name: "get_flexible_asset_type_fields",
         description:
-          "Describe the fields of one flexible asset type so you can build the traits for create_flexible_asset and update_flexible_asset. Returns the type name and, per field in order: name_key (the kebab-case key those tools accept), label, kind, required, use_for_title, options (Select fields only), links_to (Tag fields only: what the field links to, or null) and settable (whether create_flexible_asset / update_flexible_asset can set it; false for Tag, Password, Upload and Header fields; where the server enables it, some Tag links can be set with create_flexible_asset's `links` or changed with update_asset_links or update_asset_domains). Reads field definitions only, never any record data, and changes nothing. Get the type id from list_flexible_asset_types.",
+          "Describe the fields of one flexible asset type so you can build the traits for create_flexible_asset and update_flexible_asset. Returns the type name and, per field in order: id (IT Glue's numeric field id), name_key (the kebab-case key those tools accept), label, kind, required, use_for_title, options (Select fields only), links_to (Tag fields only: what the field links to, or null), linkable (Tag fields only: whether create_flexible_asset's `links` and update_asset_links may link records in it, with linkable_reason when false; Domains fields are changed with update_asset_domains instead) and settable (whether create_flexible_asset / update_flexible_asset can set it in traits; false for Tag, Password, Upload and Header fields). Call it to find out which fields can be linked: the answer follows the type's current definition and this server's settings. Reads field definitions only, never any record data, and changes nothing. Get the type id from list_flexible_asset_types.",
         inputSchema: {
           type: "object",
           properties: {
@@ -2116,7 +2116,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       {
         name: "update_asset_links",
         description:
-          "Add or remove links to EXISTING records in one Tag field of a flexible asset (for example Firewall, Servers or Location on a LAN record, or Login on an Internet/WAN record), by record id. Get ids from search_configurations, search_locations or search_passwords. It never creates records, and password values are never read. PREVIEW BY DEFAULT: returns the linked records before and after plus the record's updated_at, and writes nothing. To write, call again with the same arguments plus confirm=true AND expected_updated_at set to the preview's updated_at (required; refused if the record changed). Records to add must belong to the same organisation and be neither restricted nor archived. Only the asset types and fields listed in ITGLUE_FA_LINK_FIELDS can be changed. Every other field is resent unchanged and the record is re-read to verify the write.",
+          "Add or remove links to EXISTING records in one Tag field of a flexible asset (for example Firewall, Servers or Location on a LAN record), by record id. Call get_flexible_asset_type_fields first: it lists the type's current fields and marks each Tag field linkable or not, with the reason. Get ids from search_configurations, search_locations or search_passwords. It never creates records, and password values are never read. PREVIEW BY DEFAULT: returns the field's label and kind, the linked records before and after (configurations with their configuration type, so check that it suits the field) plus the record's updated_at, and writes nothing. To write, call again with the same arguments plus confirm=true AND expected_updated_at set to the preview's updated_at (required; refused if the record changed). Records to add must belong to the same organisation and be neither restricted nor archived. Works on Configurations and Locations fields of the asset types enabled for writes, unless this server blocks the type or field; a Passwords field only where this server opens it; Domains fields use update_asset_domains; no other kind is supported. Every other field is resent unchanged and the record is re-read to verify the write.",
         inputSchema: {
           type: "object",
           properties: {
@@ -2134,7 +2134,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       {
         name: "create_flexible_asset",
         description:
-          "Create a new flexible asset. PREVIEW BY DEFAULT: validates everything, returns the exact traits that would be sent, any duplicate-title warning and a preview_token, and writes nothing. To create, call again with the same arguments plus confirm=true AND preview_token (required; refused if missing or if any argument changed). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS, in organisations listed in ITGLUE_FA_CREATE_ORG_IDS or opened for that type in ITGLUE_FA_CREATE_CLIENT_TYPES. The organisation is read and its name shown in the preview. The preview_token is an HMAC that expires after 10 minutes. Every required field must be supplied; a type with a required Password or Upload field cannot be created by this tool. Settable traits: Text, Textbox, Number, Date, Select, Checkbox (Checkboxes not supplied are sent as false). Tag fields are set only through `links` (ids of EXISTING records in the same organisation that are neither restricted nor archived; only fields listed in ITGLUE_FA_LINK_FIELDS, Configurations, Locations or Passwords). Passwords are never accepted: Password fields are left empty, with a warning to fill them in by hand in IT Glue. Never put a password or key in any other field, such as notes: everyone with read access can see those. If an existing record of the same type in the same organisation has the same title (the type's use-for-title fields that are supplied as text; trimmed, case-insensitive), confirm is refused unless allow_duplicate=true; a record that matches except for a blank title field is only warned about. After creating, the new record is re-read and every supplied trait and link is verified. If the create fails or its result is unclear, search for the record before retrying.",
+          "Create a new flexible asset. PREVIEW BY DEFAULT: validates everything, returns the exact traits that would be sent, any duplicate-title warning and a preview_token, and writes nothing. To create, call again with the same arguments plus confirm=true AND preview_token (required; refused if missing or if any argument changed). Only enabled for asset types listed in ITGLUE_FA_WRITABLE_TYPE_IDS, in organisations listed in ITGLUE_FA_CREATE_ORG_IDS or opened for that type in ITGLUE_FA_CREATE_CLIENT_TYPES. The organisation is read and its name shown in the preview. The preview_token is an HMAC that expires after 10 minutes. Every required field must be supplied; a type with a required Password or Upload field cannot be created by this tool. Settable traits: Text, Textbox, Number, Date, Select, Checkbox (Checkboxes not supplied are sent as false). Tag fields are set only through `links` (ids of EXISTING records in the same organisation that are neither restricted nor archived; only fields that get_flexible_asset_type_fields marks linkable). Passwords are never accepted: Password fields are left empty, with a warning to fill them in by hand in IT Glue. Never put a password or key in any other field, such as notes: everyone with read access can see those. If an existing record of the same type in the same organisation has the same title (the type's use-for-title fields that are supplied as text; trimmed, case-insensitive), confirm is refused unless allow_duplicate=true; a record that matches except for a blank title field is only warned about. After creating, the new record is re-read and every supplied trait and link is verified. If the create fails or its result is unclear, search for the record before retrying.",
         inputSchema: {
           type: "object",
           properties: {
@@ -3178,7 +3178,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "get_flexible_asset_type_fields":
-        return getFlexibleAssetTypeFields(client, args as Record<string, unknown> | undefined);
+        return getFlexibleAssetTypeFields(client, args as Record<string, unknown> | undefined, linkSettingsFrom(process.env));
 
       case "update_flexible_asset":
         return updateFlexibleAsset(
@@ -3204,8 +3204,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         return updateAssetLinks(
           client,
           args as Record<string, unknown> | undefined,
-          process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
-          process.env[LINK_FIELDS_ENV],
+          linkSettingsFrom(process.env),
           process.env.ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS
         );
 
@@ -3213,10 +3212,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         return createFlexibleAsset(
           client,
           args as Record<string, unknown> | undefined,
-          process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
+          linkSettingsFrom(process.env),
           process.env.ITGLUE_FA_CREATE_ORG_IDS,
           process.env.ITGLUE_FA_TOKEN_SECRET,
-          { clientTypes: process.env[CREATE_CLIENT_TYPES_ENV], linkFields: process.env[LINK_FIELDS_ENV] }
+          process.env[CREATE_CLIENT_TYPES_ENV]
         );
 
       case "search_user_metrics": {
