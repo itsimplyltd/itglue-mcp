@@ -271,6 +271,9 @@ function traitDifferences(fields: FieldDef[], before: Snapshot, after: Snapshot,
     const ids = tagReadToWrite(v);
     return ids === null ? v : norm(kind, ids);
   };
+  // A Tag value that is not ids may hold anything, secrets included: compare it, never print it.
+  const shown = (kind: string, raw: unknown, compared: unknown) =>
+    kind === "Tag" && raw !== null && raw !== undefined && tagReadToWrite(raw) === null ? "(could not be read as ids)" : shortValue(compared);
   const out: Difference[] = [];
   const count = (text: string) => out.push({ text, kind: "other" });
   for (const k of new Set([...Object.keys(before.traits), ...Object.keys(after.traits)])) {
@@ -281,7 +284,7 @@ function traitDifferences(fields: FieldDef[], before: Snapshot, after: Snapshot,
     const b = comparable(kind, now);
     if (JSON.stringify(a) === JSON.stringify(b)) continue;
     out.push({
-      text: kind === "Password" ? `${k}: password link changed` : `${k}: was ${shortValue(a)}, now ${shortValue(b)}`,
+      text: kind === "Password" ? `${k}: password link changed` : `${k}: was ${shown(kind, was, a)}, now ${shown(kind, now, b)}`,
       kind: !(k in requested) ? "other" : JSON.stringify(b) === JSON.stringify(norm(kind, requested[k])) ? "applied" : "altered",
     });
   }

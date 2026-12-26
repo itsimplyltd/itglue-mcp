@@ -63,6 +63,9 @@ interface Linked {
   label: string;
 }
 
+const attrsOf = (r: Awaited<ReturnType<typeof readEndpoint>>): Record<string, unknown> =>
+  typeof r === "string" ? {} : (Array.isArray(r.doc.data) ? r.doc.data[0] : r.doc.data)?.attributes ?? {};
+
 /** Only id, name and (for passwords) username are ever shown. */
 function labelOf(path: string, id: string | number, name: unknown, username: unknown, status?: unknown): string {
   const parts = [`id ${id}`];
@@ -135,7 +138,9 @@ export async function updateAssetLinks(
       reads.push(...await Promise.all(wanted.slice(i, i + READ_BATCH).map((id) => readEndpoint(client, kind.path, id, false))));
     }
     // One wording for unreadable, restricted and other-organisation, so the tool cannot be used to probe.
-    const bad = reads.findIndex((r) => typeof r === "string" || r.org !== ctx.organizationId);
+    // A personal password belongs to one user, so it is refused with the same wording.
+    const bad = reads.findIndex((r) =>
+      typeof r === "string" || r.org !== ctx.organizationId || (kind.path === "passwords" && attrsOf(r)["personal"] === true));
     if (bad >= 0) {
       return fail(`${kind.label} ${wanted[bad]} cannot be linked: it could not be read, or is not available to this record. Nothing was written.`);
     }
@@ -143,12 +148,17 @@ export async function updateAssetLinks(
     const added: Linked[] = [];
     for (const r of reads) {
       if (typeof r === "string") continue; // refused above
-      const attrs = (Array.isArray(r.doc.data) ? r.doc.data[0] : r.doc.data)?.attributes ?? {};
+      const attrs = attrsOf(r);
       const status = kind.path === "configurations" ? attrs["configuration-status-name"] : undefined;
       const label = labelOf(kind.path, r.id, r.name, r.username, status);
       if (attrs["archived"] === true) return fail(`${kind.label} ${label} is archived, so it cannot be linked. Nothing was written.`);
       if (typeof status === "string" && status !== "" && status.trim().toLowerCase() !== "active") {
         warnings.push(`${label} has status "${status}", not Active.`);
+      }
+      const attachedTo = attrs["resource-id"];
+      if (kind.path === "passwords" && attachedTo !== undefined && attachedTo !== null && attachedTo !== "") {
+        const other = attrs["cached-resource-name"];
+        warnings.push(`${label} is attached to ${typeof other === "string" && other !== "" ? `another record: "${other}"` : "another record"}.`);
       }
       added.push({ id: Number(r.id), label });
     }

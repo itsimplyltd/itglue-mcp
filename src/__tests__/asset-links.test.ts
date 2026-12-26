@@ -336,3 +336,63 @@ describe("update_asset_links removing and concurrency", () => {
     expect(r.text).toContain("VERIFICATION FAILED");
   });
 });
+
+describe("personal and attached passwords", () => {
+  const login = (extra: Record<string, unknown>) => record(9, { name: "Portal", username: "ops", ...extra });
+
+  it("refuses a personal password with the wording used for an unreadable one", async () => {
+    install({ gets: [asset(BASE)], records: { "passwords/9": login({ personal: true }) } });
+    const personal = await edit("login", { add: [9], ...GO });
+    install({ gets: [asset(BASE)] });
+    const unreadable = await edit("login", { add: [9], ...GO });
+    expect(personal.error).toBe(true);
+    expect(personal.text).toBe(unreadable.text);
+    expect(patches()).toHaveLength(0);
+  });
+
+  it.each([
+    ["with a name", { "cached-resource-name": "Edge router" }, 'Portal (id 9, username ops) is attached to another record: "Edge router".'],
+    ["without a name", {}, "Portal (id 9, username ops) is attached to another record."],
+    ["with an empty name", { "cached-resource-name": "" }, "Portal (id 9, username ops) is attached to another record."],
+  ])("allows an attached password and warns, %s", async (_n, extra, warning) => {
+    install({ gets: [asset(BASE)], records: { "passwords/9": login({ "resource-id": 321, ...extra }) } });
+    const body = JSON.parse((await edit("login", { add: [9] })).text);
+    expect(body.warnings).toEqual([warning]);
+    expect(body._card.confirmArgs).not.toBeNull();
+  });
+
+  it("gives no warning for a password that is not attached", async () => {
+    install({ gets: [asset(BASE)], records: { "passwords/9": login({ personal: false, "resource-id": null }) } });
+    expect(JSON.parse((await edit("login", { add: [9] })).text).warnings).toBeUndefined();
+  });
+
+  it("does not apply either rule to configurations", async () => {
+    install({ gets: [asset(BASE)], records: { "configurations/3": record(3, { ...active, personal: true, "resource-id": 321, "cached-resource-name": "X" }) } });
+    const r = await edit("firewall", { add: [3] });
+    expect(r.error).toBe(false);
+    expect(JSON.parse(r.text).warnings).toBeUndefined();
+  });
+});
+
+describe("a Tag value that cannot be read as ids", () => {
+  const before = { ...BASE, login: tag("Passwords", [5, "Old"]) };
+  const broken = { ...BASE, login: { type: "Passwords", values: [{ name: "Old", password: "MADE-UP-SECRET" }] } };
+  const records = { "passwords/9": record(9, { name: "New" }) };
+
+  it("is reported without its contents after a refused save", async () => {
+    install({ gets: [asset(before), asset(before), asset(broken)], records, patchStatus: 422 });
+    const r = await edit("login", { add: [9], ...GO });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain('login: was ["5"], now (could not be read as ids)');
+    expect(r.text).not.toContain("MADE-UP-SECRET");
+  });
+
+  it("still fails verification after a save, without its contents", async () => {
+    install({ gets: [asset(before), asset(before), asset(broken, T2)], records });
+    const r = await edit("login", { add: [9], ...GO });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain("VERIFICATION FAILED");
+    expect(r.text).toContain("login: tag value after write cannot be read back as ids");
+    expect(r.text).not.toContain("MADE-UP-SECRET");
+  });
+});

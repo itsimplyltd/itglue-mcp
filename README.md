@@ -138,7 +138,7 @@ If you do need the JWT fallback, provide it in whichever way matches your deploy
 - **update_flexible_asset** - Set trait values on an existing flexible asset (preview by default). See [Updating flexible assets](#updating-flexible-assets)
 - **list_domains** - List every domain IT Glue holds for one organization, with registrar and expiry. IT Glue's API has no way to add, change or remove a domain
 - **update_asset_domains** - Add or remove domains, by name, on the Domains tag field of a flexible asset (preview by default). Only for types listed in both `ITGLUE_FA_WRITABLE_TYPE_IDS` and `ITGLUE_FA_DOMAIN_TYPE_IDS`; a domain to add must already belong to the same organization, and the field is never left empty
-- **update_asset_links** - Add or remove links to existing configurations, locations or passwords, by id, on one Tag field of a flexible asset (preview by default). Only the fields listed in `ITGLUE_FA_LINK_FIELDS`; a record to add must belong to the same organization and be neither restricted nor archived, and password values are never read
+- **update_asset_links** - Add or remove links to existing configurations, locations or passwords, by id, on one Tag field of a flexible asset (preview by default). Only the fields listed in `ITGLUE_FA_LINK_FIELDS`; a record to add must belong to the same organization and be neither restricted nor archived, and password values are never read. A personal password is refused, and one attached to another record is flagged
 - **create_flexible_asset** - Create a flexible asset (preview by default, confirmed with a `preview_token`). See [Creating flexible assets](#creating-flexible-assets)
 
 ### Updating flexible assets
