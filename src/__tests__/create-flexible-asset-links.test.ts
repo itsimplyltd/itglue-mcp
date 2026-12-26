@@ -377,6 +377,7 @@ describe("Password fields", () => {
     install();
     const p = await preview(args());
     expect(p.warnings.join(" ")).toMatch(/"admin-password".*will be left empty.*by hand in IT Glue/);
+    expect(p.warnings.join(" ")).toContain("Never put a password or key in any other field");
     expect(p._card.warnings.join(" ")).toContain("admin-password");
     const r = JSON.parse((await go(args(), p.preview_token)).text);
     expect(r.warnings.join(" ")).toMatch(/"admin-password".*was left empty.*by hand in IT Glue/);
@@ -423,6 +424,38 @@ describe("titles made of several fields", () => {
     const p = await preview(args());
     expect(p.duplicateCheck.matchingIds).toEqual(["700"]);
     expect(p.warnings.join(" ")).toContain('"site"');
+  });
+
+  it("warns, without refusing, about a record that matches except for a blank title field", async () => {
+    install({
+      fields: MULTI,
+      existing: [
+        { id: "701", attributes: { traits: { name: " main" } } },
+        { id: "702", attributes: { traits: { name: "Main", site: " " } } },
+        { id: "703", attributes: { traits: { name: "Main", site: "South" } } },
+        { id: "704", attributes: { traits: { name: "Other" } } },
+        { id: "705", attributes: { traits: {} } },
+      ],
+    });
+    const a = args({ traits: { name: "Main", site: "North" } });
+    const p = await preview(a);
+    expect(p.duplicateCheck.matchingIds).toEqual([]);
+    expect(p.duplicateCheck.possibleIds).toEqual(["701", "702"]);
+    expect(p.warnings.join(" ")).toContain("may be the same record (ids 701, 702)");
+    expect(p._card.warnings.join(" ")).toContain("may be the same record");
+    const r = await go(a, p.preview_token);
+    expect(r.error).toBe(false);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("still refuses a full match when a near match exists too", async () => {
+    install({ fields: MULTI, existing: [...existing, { id: "701", attributes: { traits: { name: "Main" } } }] });
+    const a = args({ traits: { name: "Main", site: "North" } });
+    const p = await preview(a);
+    expect(p.duplicateCheck).toMatchObject({ matchingIds: ["700"], possibleIds: ["701"] });
+    const r = await go(a, p.preview_token);
+    expect(r.error).toBe(true);
+    expect(posts()).toHaveLength(0);
   });
 
   it("warns when no title field can be compared", async () => {

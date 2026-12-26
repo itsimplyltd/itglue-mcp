@@ -155,14 +155,18 @@ function titleKey(s: string): string {
   return s.trim().toLowerCase();
 }
 
-/** Existing records in this organisation + type whose title fields all equal the wanted ones. */
+/**
+ * Existing records in this organisation + type compared with the wanted title fields.
+ * matches: every one equal. near: every one filled in on the record is equal, but at least one is blank there.
+ */
 async function findDuplicates(
   client: RawClient,
   organizationId: string,
   typeId: string,
   wanted: [string, string][]
-): Promise<string[]> {
+): Promise<{ matches: string[]; near: string[] }> {
   const matches: string[] = [];
+  const near: string[] = [];
   for (let page = 1; page <= DUPLICATE_MAX_PAGES; page++) {
     const doc: RawDoc = await client.getRaw("/flexible_assets", {
       filter: { flexibleAssetTypeId: typeId, organizationId },
@@ -171,13 +175,15 @@ async function findDuplicates(
     const list = Array.isArray(doc.data) ? doc.data : [doc.data];
     for (const r of list) {
       const traits = r.attributes?.["traits"];
-      const same = wanted.every(([key, want]) => {
+      const found = wanted.map(([key, want]) => {
         const v = isPlainObject(traits) ? traits[key] : undefined;
-        return typeof v === "string" && titleKey(v) === want;
+        if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) return "blank";
+        return typeof v === "string" && titleKey(v) === want ? "same" : "different";
       });
-      if (same) matches.push(String(r.id));
+      if (found.includes("different") || !found.includes("same")) continue;
+      (found.includes("blank") ? near : matches).push(String(r.id));
     }
-    if (list.length < DUPLICATE_PAGE_SIZE) return matches;
+    if (list.length < DUPLICATE_PAGE_SIZE) return { matches, near };
   }
   throw new Error(`the duplicate check stopped after ${DUPLICATE_MAX_PAGES} pages; too many records to check safely`);
 }
@@ -331,7 +337,7 @@ export async function createFlexibleAsset(
   const linkOutput = links.size > 0 ? { links: linkLabels } : {};
   const passwordWarnings = (verb: "will be" | "was") =>
     fields.filter((f) => f.kind === "Password").map((f) =>
-      `Password field "${f.nameKey}"${f.label ? ` (${f.label})` : ""} ${verb} left empty: passwords are never accepted by this tool, so fill it in by hand in IT Glue.`);
+      `Password field "${f.nameKey}"${f.label ? ` (${f.label})` : ""} ${verb} left empty: passwords are never accepted by this tool, so fill it in by hand in IT Glue. Never put a password or key in any other field, such as notes.`);
 
   // 3. Body: supplied traits, plus unsupplied checkboxes as explicit false.
   const sent: Record<string, unknown> = { ...requested, ...linkIds };
@@ -347,7 +353,8 @@ export async function createFlexibleAsset(
   });
   const names = (keys: string[]) => keys.map((k) => `"${k}"`).join(", ");
   const skipped = titleFields.map((f) => f.nameKey).filter((k) => !compared.some(([key]) => key === k));
-  let duplicate: { checked: boolean; note?: string; matchingIds?: string[] };
+  let duplicate: { checked: boolean; note?: string; matchingIds?: string[]; possibleIds?: string[] };
+  let nearWarning: string | null = null;
   let titleWarning: string | null = null;
   if (titleFields.length === 0) {
     duplicate = { checked: false, note: "This asset type has no use-for-title field, so no duplicate check was possible." };
@@ -355,21 +362,29 @@ export async function createFlexibleAsset(
     titleWarning = `The title field(s) ${names(skipped)} had no text value supplied, so no duplicate check was possible.`;
     duplicate = { checked: false, note: titleWarning };
   } else {
-    let ids: string[];
+    let found: { matches: string[]; near: string[] };
     try {
-      ids = await findDuplicates(client, orgStr, typeStr, compared);
+      found = await findDuplicates(client, orgStr, typeStr, compared);
     } catch (e) {
       return fail(`could not run the duplicate check: ${e instanceof Error ? e.message : String(e)}. Nothing was written.`);
     }
     if (skipped.length > 0) {
       titleWarning = `Only part of the title was compared for duplicates (${names(compared.map(([k]) => k))}); ${names(skipped)} was not compared. Search for the record in IT Glue if unsure.`;
     }
-    duplicate = { checked: true, matchingIds: ids, ...(titleWarning ? { note: titleWarning } : {}) };
+    if (found.near.length > 0) {
+      nearWarning = `${found.near.length} existing record(s) may be the same record (ids ${found.near.join(", ")}): the title fields filled in there match, but another title field is blank. Compare them in IT Glue.`;
+    }
+    duplicate = {
+      checked: true,
+      matchingIds: found.matches,
+      ...(found.near.length > 0 ? { possibleIds: found.near } : {}),
+      ...(titleWarning ? { note: titleWarning } : {}),
+    };
   }
   const dupIds = duplicate.matchingIds ?? [];
   const isDuplicate = dupIds.length > 0;
 
-  const warningsFor = (verb: "will be" | "was") => [...linkWarnings, ...passwordWarnings(verb), ...(titleWarning ? [titleWarning] : [])];
+  const warningsFor = (verb: "will be" | "was") => [...linkWarnings, ...passwordWarnings(verb), ...(titleWarning ? [titleWarning] : []), ...(nearWarning ? [nearWarning] : [])];
   const warningOutput = (verb: "will be" | "was") => {
     const list = warningsFor(verb);
     return list.length > 0 ? { warnings: list } : {};
