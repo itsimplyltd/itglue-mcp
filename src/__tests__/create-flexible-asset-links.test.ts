@@ -32,6 +32,7 @@ const FIELDS: F[] = [
   { key: "closed", kind: "Tag", tagType: "Locations" },
   { key: "admin-password", kind: "Password" },
   { key: "file", kind: "Upload" },
+  { key: "doc", kind: "Tag", tagType: "Documents" },
 ];
 
 const record = (id: number, org: string, attrs: Record<string, unknown> = {}) => ({
@@ -59,7 +60,7 @@ function install(o: Opts = {}) {
   let posted: { "organization-id": number; traits: Record<string, unknown> } | null = null;
   mockFetch.mockImplementation((url: string, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
-    const rec = /\/(configurations|locations|passwords)\/(\d+)/.exec(url);
+    const rec = /\/(configurations|locations|passwords|contacts)\/(\d+)/.exec(url);
     if (rec) {
       const hit = records[`${rec[1]}/${rec[2]}`];
       return hit ? resp(hit) : resp({ errors: [{ title: "Not found" }] }, 404);
@@ -278,7 +279,8 @@ describe("links", () => {
     ["a blocked field", "closed", "blocked from linking"],
     ["a field the type does not have", "nope", "get_flexible_asset_type_fields"],
     ["a field that is not a Tag", "name", "not a Tag field"],
-    ["an unsupported tag-type", "contact", 'tag-type "Contacts"'],
+    ["an unsupported tag-type", "doc", 'tag-type "Documents"'],
+    ["a kind this server has not enabled", "contact", "links to Contacts, which are not enabled"],
   ])("refuses %s", async (_n, field, message) => {
     install();
     await refused(args({ links: { [field]: [3] } }), message);
@@ -347,7 +349,7 @@ describe("required fields", () => {
   });
 
   it("a required Tag field of an unsupported tag-type means the type cannot be created", async () => {
-    install({ fields: required("contact") });
+    install({ fields: required("doc") });
     await refused(args(), "cannot be created");
   });
 

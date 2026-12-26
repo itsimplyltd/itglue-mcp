@@ -23,6 +23,7 @@ import { buildDocumentCard, DOCUMENT_CARD_META } from "./card.builder.js";
 import { applyUntrustedContentMarkers } from "./utils/untrusted-content.js";
 import { applyRestrictedFilter, parentRestrictionRefusal, rawDocIsRestricted, restrictedRefusal } from "./restricted.js";
 import { invalidIdArgument, positiveIntId } from "./id-guard.js";
+import { listContacts } from "./contacts.js";
 import { listDomains, updateAssetDomains, DOMAIN_TYPES_ENV } from "./domains.js";
 import { linkSettingsFrom, updateAssetLinks } from "./asset-links.js";
 import { ARCHIVE_ORGS_ENV, archiveFlexibleAsset } from "./flexible-asset-archive.js";
@@ -1319,6 +1320,21 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
         },
         annotations: { readOnlyHint: true },
       },
+      // Contacts
+      {
+        name: "list_contacts",
+        description:
+          "List one organization's contacts in IT Glue: id, name, title, contact type and location. Use it to find a contact's id for update_asset_links or create_flexible_asset's `links`. Email addresses, phone numbers and notes are not returned.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            organization_id: { type: ["string", "number"], description: "Organization ID (positive integer)" },
+            name: { type: "string", description: "Only contacts whose name contains this text (any case)" },
+          },
+          required: ["organization_id"],
+        },
+        annotations: { readOnlyHint: true },
+      },
       // Locations
       {
         name: "search_locations",
@@ -2161,7 +2177,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       {
         name: "update_asset_links",
         description:
-          "Add or remove links to EXISTING records in one Tag field of a flexible asset (for example Firewall, Servers or Location on a LAN record), by record id. Call get_flexible_asset_type_fields first: it lists the type's current fields and marks each Tag field linkable or not, with the reason. Get ids from search_configurations, search_locations or search_passwords. It never creates records, and password values are never read. PREVIEW BY DEFAULT: returns the field's label and kind, the linked records before and after (configurations with their configuration type, so check that it suits the field) plus the record's updated_at, and writes nothing. To write, call again with the same arguments plus confirm=true AND expected_updated_at set to the preview's updated_at (required; refused if the record changed). Records to add must belong to the same organisation and be neither restricted nor archived. Works on Configurations and Locations fields of the asset types enabled for writes, unless this server blocks the type or field; a Passwords field only where this server opens it; Domains fields use update_asset_domains; no other kind is supported. Every other field is resent unchanged and the record is re-read to verify the write.",
+          "Add or remove links to EXISTING records in one Tag field of a flexible asset (for example Firewall, Servers or Location on a LAN record), by record id. Call get_flexible_asset_type_fields first: it lists the type's current fields and marks each Tag field linkable or not, with the reason. Get ids from search_configurations, search_locations, list_contacts or search_passwords. It never creates records, and password values are never read. PREVIEW BY DEFAULT: returns the field's label and kind, the linked records before and after (configurations with their configuration type, so check that it suits the field) plus the record's updated_at, and writes nothing. To write, call again with the same arguments plus confirm=true AND expected_updated_at set to the preview's updated_at (required; refused if the record changed). Records to add must belong to the same organisation and be neither restricted nor archived. Works on Configurations, Locations and Contacts fields of the asset types enabled for writes, where this server allows that kind and does not block the type or field; a Passwords field only where this server opens it; Domains fields use update_asset_domains; no other kind is supported. Every other field is resent unchanged and the record is re-read to verify the write.",
         inputSchema: {
           type: "object",
           properties: {
@@ -2192,7 +2208,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
             links: {
               type: "object",
               additionalProperties: { type: "array", items: { type: ["string", "number"] } },
-              description: "Tag field name-key to the ids of existing records to link (positive integers, no duplicates, at most 50 per field), for example {\"location\": [123]}. Get ids from search_configurations, search_locations or search_passwords.",
+              description: "Tag field name-key to the ids of existing records to link (positive integers, no duplicates, at most 50 per field), for example {\"location\": [123]}. Get ids from search_configurations, search_locations, list_contacts or search_passwords.",
             },
             confirm: { type: "boolean", description: "Set true to actually create; requires preview_token. Default false returns a preview only." },
             preview_token: { type: "string", description: "Required with confirm=true: the preview_token returned by a preview with identical arguments." },
@@ -3241,8 +3257,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           passwordPassthroughTypeIds: process.env.ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS,
         });
 
+      case "list_contacts":
+        return await listContacts(client, args as Record<string, unknown> | undefined);
+
       case "list_domains":
-        return listDomains(client, args as Record<string, unknown> | undefined);
+        return await listDomains(client, args as Record<string, unknown> | undefined);
 
       case "update_asset_domains":
         return updateAssetDomains(

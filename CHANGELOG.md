@@ -2,6 +2,7 @@
 
 ### Fixed
 
+- `list_domains`: a failed read is now returned as a tool error instead of a protocol error.
 - Guarded writes no longer claim that nothing was written after an HTTP 4xx. A refused `PATCH` has been seen to leave some of its values on the record with `updated-at` unmoved, so refused updates now re-read the record and report which fields differ, that nothing changed, or that the outcome is unknown. A refused create says to search before retrying.
 - `update_flexible_asset`: an unlinked Tag field that comes back missing instead of as an empty list no longer fails verification. A Tag field that loses its links still does.
 - `update_flexible_asset`: refuses at preview when a required field of any kind would still be empty, because IT Glue refuses to save such a record.
@@ -17,6 +18,8 @@
 
 ### Added
 
+- `list_contacts`: one organization's contacts (id, name, title, type, location; never email addresses, phone numbers or notes), read-only.
+- `contacts` may be named in `ITGLUE_FA_LINK_KINDS`, so `update_asset_links` and `create_flexible_asset` can link contacts. A contact for which IT Glue reports no restricted flag is refused.
 - `archive_flexible_asset` and `unarchive_flexible_asset`: preview-by-default archiving of a flexible asset. IT Glue has no archive endpoint for them and its `PATCH` deletes unsent traits, so every trait is resent with `archived` and re-read to verify. The same refusals as `update_flexible_asset`, plus records holding a value in `ITGLUE_FA_BLOCKED_VALUES`. Off unless the record's organization is in the new `ITGLUE_FA_ARCHIVE_ORG_IDS` (ids, or `all`).
 - `create_flexible_asset`: a `links` argument sets Tag links (configurations, locations or passwords) while creating, limited to the same fields and with the same target checks as `update_asset_links`, so a type with a required Tag field can now be created. New `ITGLUE_FA_CREATE_CLIENT_TYPES` opens particular types in organisations outside `ITGLUE_FA_CREATE_ORG_IDS`. The organisation is now read and named in the preview, Password fields are flagged as left empty, and the duplicate check compares every supplied title field and warns when only part of a title could be compared, or when an existing record matches except for a blank title field.
 - `list_domains`: every domain IT Glue holds for one organization (read-only; IT Glue's API cannot create, change or delete domains).
