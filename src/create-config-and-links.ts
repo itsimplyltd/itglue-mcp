@@ -194,7 +194,7 @@ function stripSecrets(doc: RawDoc): void {
 }
 
 /** Reads one record; refuses (returns a string) when unreadable, restricted or without an organisation. Never asks for password values. */
-async function readEndpoint(client: WriteClient, type: string, id: string, withRelated: boolean): Promise<Endpoint | string> {
+export async function readEndpoint(client: Pick<WriteClient, "getRaw">, type: string, id: string, withRelated: boolean): Promise<Endpoint | string> {
   const label = `${RELATED_ITEM_TYPES[type]} ${id}`;
   let doc: RawDoc;
   try {

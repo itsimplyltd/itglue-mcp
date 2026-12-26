@@ -17,6 +17,8 @@
 ### Added
 
 - `list_domains`: every domain IT Glue holds for one organization (read-only; IT Glue's API cannot create, change or delete domains).
+- `update_asset_links`: preview-by-default add and remove of links to existing configurations, locations or passwords, by id, on a flexible asset Tag field (MCP-Gateway#204). Off unless the type is in `ITGLUE_FA_WRITABLE_TYPE_IDS` and the field is listed for it in the new `ITGLUE_FA_LINK_FIELDS`.
+- `get_flexible_asset_type_fields`: Tag fields now report `links_to`.
 - `update_asset_domains`: preview-by-default add and remove of domains, by name, on a flexible asset's Domains tag field. Off unless the type is in both `ITGLUE_FA_WRITABLE_TYPE_IDS` and the new `ITGLUE_FA_DOMAIN_TYPE_IDS`.
 - `ITGLUE_FA_BLOCKED_VALUES`: field values the flexible asset write tools refuse to set, per asset type.
 - `create_configuration_interface`: preview-by-default creation of a network interface on an existing configuration (`name`, `ip_address`, `mac_address`, `primary`, `notes`; IT Glue documents no port field). Same `ITGLUE_CONFIG_WRITE_ENABLED` switch and `preview_token` flow as `create_configuration`; refuses restricted and archived configurations, normalises the MAC to colon-separated uppercase, warns about an existing interface with the same IP or MAC and about another primary interface, and re-reads to verify. Works on synced configurations.

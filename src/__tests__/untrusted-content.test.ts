@@ -195,6 +195,8 @@ describe("applyUntrustedContentMarkers", () => {
     "update_configuration",
     "update_flexible_asset",
     "update_asset_domains",
+    "update_asset_links",
+  "update_asset_links",
     "create_flexible_asset",
     "create_location",
     "update_location",

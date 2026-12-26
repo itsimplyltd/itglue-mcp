@@ -51,11 +51,16 @@ export interface FieldDef {
 /** What a tag-planning tool gets to work with: the record as read, already past the restriction and type gates. */
 export interface TagPlanContext {
   organizationId: string | null;
+  /** The record's flexible asset type id. */
+  typeId: string;
   fields: FieldDef[];
   traits: Record<string, unknown>;
 }
 
-/** A change to ONE Tag field, worked out by the server (never raw ids from the caller). */
+/**
+ * A change to ONE Tag field, worked out by the server. An id may come from the caller, but only
+ * after the server has read that record and checked it.
+ */
 export interface TagPlan {
   key: string;
   ids: (string | number)[];
@@ -357,7 +362,7 @@ export async function updateFlexibleAsset(
   let plan: TagPlan | null = null;
   if (planTag) {
     const org = idOf(rawRes?.attributes?.["organization-id"]);
-    const planned = await planTag({ organizationId: org === null ? null : String(org), fields, traits: before.traits });
+    const planned = await planTag({ organizationId: org === null ? null : String(org), typeId: before.typeId, fields, traits: before.traits });
     if ("content" in planned) return planned;
     plan = planned;
     requested = { [plan.key]: plan.ids };

@@ -24,6 +24,7 @@ import { applyUntrustedContentMarkers } from "./utils/untrusted-content.js";
 import { applyRestrictedFilter, parentRestrictionRefusal, rawDocIsRestricted, restrictedRefusal } from "./restricted.js";
 import { invalidIdArgument, positiveIntId } from "./id-guard.js";
 import { listDomains, updateAssetDomains, DOMAIN_TYPES_ENV } from "./domains.js";
+import { updateAssetLinks, LINK_FIELDS_ENV } from "./asset-links.js";
 import { updateFlexibleAsset, type RawDoc, type ToolResult } from "./flexible-asset-update.js";
 import { createFlexibleAsset } from "./flexible-asset-create.js";
 import { getFlexibleAssetTypeFields } from "./flexible-asset-fields.js";
@@ -2068,7 +2069,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       {
         name: "get_flexible_asset_type_fields",
         description:
-          "Describe the fields of one flexible asset type so you can build the traits for create_flexible_asset and update_flexible_asset. Returns the type name and, per field in order: name_key (the kebab-case key those tools accept), label, kind, required, use_for_title, options (Select fields only) and settable (false for Tag, Password, Upload and Header fields, which the write tools never set). Reads field definitions only, never any record data, and changes nothing. Get the type id from list_flexible_asset_types.",
+          "Describe the fields of one flexible asset type so you can build the traits for create_flexible_asset and update_flexible_asset. Returns the type name and, per field in order: name_key (the kebab-case key those tools accept), label, kind, required, use_for_title, options (Select fields only), links_to (Tag fields only: what the field links to, or null) and settable (whether create_flexible_asset / update_flexible_asset can set it; false for Tag, Password, Upload and Header fields; some Tag links can be changed with update_asset_links or update_asset_domains). Reads field definitions only, never any record data, and changes nothing. Get the type id from list_flexible_asset_types.",
         inputSchema: {
           type: "object",
           properties: {
@@ -2109,6 +2110,24 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
             expected_updated_at: { type: "string", description: "Required with confirm=true: the updated_at value returned by the preview. The write is refused if the record has changed since." },
           },
           required: ["id"],
+        },
+        annotations: { readOnlyHint: false, destructiveHint: true },
+      },
+      {
+        name: "update_asset_links",
+        description:
+          "Add or remove links to EXISTING records in one Tag field of a flexible asset (for example Firewall, Servers or Location on a LAN record, or Login on an Internet/WAN record), by record id. Get ids from search_configurations, search_locations or search_passwords. It never creates records, and password values are never read. PREVIEW BY DEFAULT: returns the linked records before and after plus the record's updated_at, and writes nothing. To write, call again with the same arguments plus confirm=true AND expected_updated_at set to the preview's updated_at (required; refused if the record changed). Records to add must belong to the same organisation and be neither restricted nor archived. Only the asset types and fields listed in ITGLUE_FA_LINK_FIELDS can be changed. Every other field is resent unchanged and the record is re-read to verify the write.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: ["string", "number"], description: "Flexible asset ID (positive integer)" },
+            field: { type: "string", description: "The Tag field's kebab-case name_key (see get_flexible_asset_type_fields)" },
+            add: { type: "array", items: { type: ["string", "number"] }, description: "Record ids to link (positive integers, at most 50)" },
+            remove: { type: "array", items: { type: ["string", "number"] }, description: "Record ids to unlink (positive integers, at most 50)" },
+            confirm: { type: "boolean", description: "Set true to actually write; requires expected_updated_at. Default false returns a preview only." },
+            expected_updated_at: { type: "string", description: "Required with confirm=true: the updated_at value returned by the preview. The write is refused if the record has changed since." },
+          },
+          required: ["id", "field"],
         },
         annotations: { readOnlyHint: false, destructiveHint: true },
       },
@@ -3173,6 +3192,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           args as Record<string, unknown> | undefined,
           process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
           process.env[DOMAIN_TYPES_ENV],
+          process.env.ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS
+        );
+
+      case "update_asset_links":
+        return updateAssetLinks(
+          client,
+          args as Record<string, unknown> | undefined,
+          process.env.ITGLUE_FA_WRITABLE_TYPE_IDS,
+          process.env[LINK_FIELDS_ENV],
           process.env.ITGLUE_FA_PASSWORD_PASSTHROUGH_TYPE_IDS
         );
 
