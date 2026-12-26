@@ -212,6 +212,8 @@ describe("applyUntrustedContentMarkers", () => {
     "unarchive_document",
     "archive_configuration",
     "unarchive_configuration",
+    "archive_flexible_asset",
+    "unarchive_flexible_asset",
   ])("write tool %s", (tool) => {
     it("is in the marked set", () => {
       expect(UNTRUSTED_CONTENT_TOOLS.has(tool)).toBe(true);

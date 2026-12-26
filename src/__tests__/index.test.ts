@@ -367,6 +367,8 @@ describe("Tool Definitions", () => {
     { name: "unarchive_document", requiredFields: ["document_id"], properties: ["document_id"] },
     { name: "archive_configuration", requiredFields: ["configuration_id"], properties: ["configuration_id"] },
     { name: "unarchive_configuration", requiredFields: ["configuration_id"], properties: ["configuration_id"] },
+    { name: "archive_flexible_asset", requiredFields: ["id"], properties: ["id"] },
+    { name: "unarchive_flexible_asset", requiredFields: ["id"], properties: ["id"] },
     { name: "search_flexible_assets", requiredFields: ["flexible_asset_type_id"], properties: ["flexible_asset_type_id", "organization_id", "name", "page_size", "page_number", "sort"] },
     { name: "list_flexible_asset_types", requiredFields: [], properties: ["organization_id"] },
     { name: "search_user_metrics", requiredFields: [] as string[], properties: ["user_id", "organization_id", "resource_type", "start_date", "end_date", "sort", "page_size", "page_number"] },
@@ -384,8 +386,8 @@ describe("Tool Definitions", () => {
     });
   });
 
-  it("should have 25 tools total", () => {
-    expect(tools.length).toBe(34);
+  it("should have 36 tools total", () => {
+    expect(tools.length).toBe(36);
   });
 });
 
@@ -1120,7 +1122,7 @@ describe("Unknown Tool Handling", () => {
     const client = await connectClient();
     const { tools } = await client.listTools();
 
-    expect(tools.length).toBe(41);
+    expect(tools.length).toBe(43);
     // Every advertised tool must reach a real branch — not the Unknown-tool
     // default — so a rename in the ListTools block can't drift from the switch.
     for (const tool of tools) {
@@ -1634,10 +1636,10 @@ describe("Locations tools (round-trip)", () => {
     );
   });
 
-  it("exposes 41 tools total", async () => {
+  it("exposes 43 tools total", async () => {
     const client = await connectLocationsClient();
     const { tools } = await client.listTools();
-    expect(tools.length).toBe(41);
+    expect(tools.length).toBe(43);
   });
 
   it("search_locations queries /locations filtered by organization and city", async () => {

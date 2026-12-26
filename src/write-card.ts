@@ -30,6 +30,8 @@ export const CARD_TOOLS = [
   "create_attachment",
   "archive_configuration",
   "unarchive_configuration",
+  "archive_flexible_asset",
+  "unarchive_flexible_asset",
   "create_flexible_asset",
   "update_flexible_asset",
   "update_asset_domains",

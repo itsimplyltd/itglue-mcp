@@ -57,6 +57,7 @@ The server accepts credentials via environment variables:
 | `ITGLUE_FA_CREATE_ORG_IDS` | Comma-separated organisation IDs in which `create_flexible_asset` may create records. Unset or empty means create is refused everywhere. `update_flexible_asset` is not affected. | No |
 | `ITGLUE_FA_CREATE_CLIENT_TYPES` | Further organisations in which `create_flexible_asset` may create particular types, as `<type id>:<org id>\|<org id>` or `<type id>:all` entries separated by `;`, for example `123:11\|22;456:all`. Adds to `ITGLUE_FA_CREATE_ORG_IDS`; each type must also be in `ITGLUE_FA_WRITABLE_TYPE_IDS`. Unset or empty adds nothing; any unreadable entry means the whole setting grants nothing. | No |
 | `ITGLUE_FA_TOKEN_SECRET` | HMAC key (at least 32 characters; shorter values are ignored) for `create_flexible_asset` preview tokens. If unset, a random key is generated per process, so tokens do not survive a restart or span replicas (run the preview again). | No |
+| `ITGLUE_FA_ARCHIVE_ORG_IDS` | Organizations whose flexible assets `archive_flexible_asset` and `unarchive_flexible_asset` may change: comma-separated organization ids, or the single word `all`. The asset type must also be in `ITGLUE_FA_WRITABLE_TYPE_IDS`. Unset or empty means both tools refuse everything, as does anything unreadable (including `all` mixed with ids). | No |
 | `ITGLUE_CONFIG_WRITE_ENABLED` | Set to `true` to enable `update_configuration`. Unset or any other value: the tool refuses every call. Verify the sync detection live (see [Preview-first writes](#preview-first-writes-and-the-change-card)) before turning this on. | No |
 | `MCP_TRANSPORT` | Transport: `stdio` (local) or `http` (remote). Defaults to `stdio` when run via `npx`/`node`, and to `http` in the Docker image. | No |
 | `MCP_HTTP_PORT` | Port for HTTP transport (default: `8080`) | No |
@@ -139,6 +140,8 @@ If you do need the JWT fallback, provide it in whichever way matches your deploy
 - **search_flexible_assets** - Search for flexible assets (requires flexible_asset_type_id)
 - **get_flexible_asset_type_fields** - Describe a type's fields (numeric id, name-key, label, kind, required, Select options, whether the write tools can set it, and for a Tag field what it links to and whether it is `linkable` on this server, with the reason when not) so you can build traits and links for create/update. Field definitions only, read-only. IT Glue keeps a Select field's choices in the field's `default-value` attribute (one per line); that is what is read, with `options` as a fallback. A Select with no readable options is returned with `options_unavailable: true` and is not validated on create/update (fail-open)
 - **update_flexible_asset** - Set trait values on an existing flexible asset (preview by default). See [Updating flexible assets](#updating-flexible-assets)
+- **archive_flexible_asset** - Archive a flexible asset (soft delete: hides it from normal lists but keeps it). Reversible with `unarchive_flexible_asset`. Preview by default. See [Archiving flexible assets](#archiving-flexible-assets)
+- **unarchive_flexible_asset** - Restore an archived flexible asset. Preview by default
 - **list_domains** - List every domain IT Glue holds for one organization, with registrar and expiry. IT Glue's API has no way to add, change or remove a domain
 - **update_asset_domains** - Add or remove domains, by name, on the Domains tag field of a flexible asset (preview by default). Only for types listed in both `ITGLUE_FA_WRITABLE_TYPE_IDS` and `ITGLUE_FA_DOMAIN_TYPE_IDS`; a domain to add must already belong to the same organization, and the field is never left empty
 - **update_asset_links** - Add or remove links to existing configurations, locations or passwords, by id, on one Tag field of a flexible asset (preview by default). The field's live definition decides the kind, limited by `ITGLUE_FA_LINK_KINDS`, `ITGLUE_FA_LINK_BLOCK` and `ITGLUE_FA_LINK_PASSWORD_FIELDS`. The preview shows the field's label and kind, and each configuration's type; whether that type suits the field is for the reader to judge. A record to add must belong to the same organization and be neither restricted nor archived, and password values are never read. A personal password is refused, and one attached to another record is flagged
@@ -159,6 +162,20 @@ How it behaves:
 5. **Concurrency and flow.** The flow is: preview, then confirm with the preview's `updated_at`. `confirm=true` REQUIRES `expected_updated_at` and is refused without it. The record's `updated-at` is re-read immediately before the write, and the call is refused if it differs from `expected_updated_at` or from the first read.
 6. **Verification.** After the PATCH the record is re-read. Changed keys must equal the requested values, all other traits must be unchanged, and the related-item and password counts must be unchanged. Any difference is returned as an error beginning `WRITE APPLIED BUT VERIFICATION FAILED`, so a partial or lossy write cannot read as success.
 
+### Archiving flexible assets
+
+`archive_flexible_asset` and `unarchive_flexible_asset` take `{ id, confirm?, expected_updated_at? }`.
+
+IT Glue has no archive endpoint for flexible assets: `archived` is an attribute on `PATCH /flexible_assets/:id`, and that request deletes any trait it is not sent. So both tools work as `update_flexible_asset` does: they resend every trait, plus `archived`, and re-read the record to check that `archived` has the requested value and every trait is unchanged. Neither ever sends `DELETE`.
+
+- **Allow-lists.** The type must be in `ITGLUE_FA_WRITABLE_TYPE_IDS`, and the record's own organization, read live, in `ITGLUE_FA_ARCHIVE_ORG_IDS`.
+- **Refusals.** Everything `update_flexible_asset` refuses (restricted records, `Upload` values, `Password` values on types without passthrough, unreadable values, empty required fields), plus a record holding a value listed in `ITGLUE_FA_BLOCKED_VALUES` (archiving would hide it), and a record for which IT Glue does not report `archived` as true or false.
+- **Already there.** A record already in the requested state is reported as such and nothing is written.
+- **Flow.** Preview by default; `confirm: true` requires the preview's `updated_at` as `expected_updated_at`.
+- **After the write.** If the record cannot be re-read, the result says the outcome is unclear: check the record in IT Glue and do not retry.
+
+Other records may still link to an archived record. Unarchiving may leave two records with the same title if a newer one was created in the meantime; this is not checked.
+
 ### Creating flexible assets
 
 `create_flexible_asset` takes `{ organization_id, flexible_asset_type_id, traits, links?, confirm?, preview_token?, allow_duplicate? }`.
@@ -177,7 +194,7 @@ How it behaves:
 
 **Breaking change:** every write tool is now PREVIEW BY DEFAULT, as `update_flexible_asset` and `create_flexible_asset` already were. A call without `confirm: true` writes nothing and returns what would change. Callers that relied on an immediate write must now confirm.
 
-- Tools: `create_document`, `publish_document`, `archive_document`, `unarchive_document`, `create_document_section`, `update_document_section`, `delete_document_section`, `create_location`, `update_location`, `create_attachment`, `archive_configuration`, `unarchive_configuration`, plus `update_configuration`, `create_configuration`, `create_configuration_interface`, `update_configuration_interface`, `delete_configuration_interface` and `create_related_items`.
+- Tools: `create_document`, `publish_document`, `archive_document`, `unarchive_document`, `create_document_section`, `update_document_section`, `delete_document_section`, `create_location`, `update_location`, `create_attachment`, `archive_configuration`, `unarchive_configuration`, `archive_flexible_asset`, `unarchive_flexible_asset`, plus `update_configuration`, `create_configuration`, `create_configuration_interface`, `update_configuration_interface`, `delete_configuration_interface` and `create_related_items`.
 - **Existing records** (update, archive, unarchive, publish, delete): the preview returns `updated_at`; `confirm: true` REQUIRES `expected_updated_at` and is refused if it is missing or stale. (Document sections that report no `updated-at` use a content hash as the version stamp.)
 - **Creates** (`create_document`, `create_document_section`, `create_location`, `create_attachment`, `create_configuration`, `create_configuration_interface`, `create_related_items`): the preview returns a `preview_token` (HMAC over the arguments, valid 10 minutes, key `ITGLUE_FA_TOKEN_SECRET`); `confirm: true` REQUIRES it. Previews warn about a same-name location or document in the organisation.
 - After a write the record is re-read and verified where the API allows.
