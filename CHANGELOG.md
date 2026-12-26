@@ -13,6 +13,7 @@
 - Document sections: IT Glue does not move a section's `updated-at` when its content is edited, so the concurrency guard could not detect a stale preview. The section guard value is now an opaque version stamp (a hash of updated-at, content and kind), returned as `updated_at` and passed back as `expected_updated_at`.
 - Document sections: verification compared IT Glue's re-saved HTML byte for byte, so successful writes were reported as `WRITE APPLIED BUT VERIFICATION FAILED`. Matching visible text now counts as verified.
 - Create tools (`create_document`, `create_document_section`, `create_location`, `create_attachment`, `create_flexible_asset`): a `preview_token` is now single-use, so confirming the same preview twice no longer creates the record twice.
+- `update_flexible_asset` and the tools built on it: a record returned without readable traits is now refused, because saving it would have deleted them. A stored Checkbox value that is neither true nor false is also refused, instead of being resent as false.
 
 ### Added
 

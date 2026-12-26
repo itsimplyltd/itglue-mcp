@@ -393,9 +393,9 @@ export async function updateFlexibleAsset(
     if (typeof archived !== "boolean") {
       return fail("IT Glue did not report whether this record is archived, so it can be neither archived nor unarchived here. Nothing was written.");
     }
-    if (!isPlainObject(rawRes?.attributes?.["traits"])) {
-      return fail("IT Glue returned no readable traits for this record, and a write without them would delete them. Nothing was written.");
-    }
+  }
+  if (!isPlainObject(rawRes?.attributes?.["traits"])) {
+    return fail("IT Glue returned no readable traits for this record, and a write without them would delete them. Nothing was written.");
   }
 
   const passthroughTypes = (passwordPassthroughTypeIdsEnv ?? "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -466,7 +466,13 @@ export async function updateFlexibleAsset(
       continue;
     }
     if (f.kind === "Checkbox") {
-      full[f.nameKey] = present ? cur === true || cur === "true" : false;
+      const on = cur === true || cur === "true";
+      const off = !present || cur === false || cur === "false" || cur === "";
+      // Resending a guess would change it, unless this write is what sets it.
+      if (!on && !off && !(f.nameKey in requested)) {
+        return fail(`Checkbox field "${f.nameKey}" has a value that cannot be read as true or false. Nothing was written.`);
+      }
+      full[f.nameKey] = on;
       continue;
     }
     if (!present) continue;

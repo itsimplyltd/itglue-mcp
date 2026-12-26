@@ -284,6 +284,7 @@ describe.each([
     ["a password is not a bare id", () => (process.env[PT] = TYPE_ID), { traits: { ...TRAITS, "admin-login": { id: 1 } } }, "not a bare id"],
     ["an upload is held", () => {}, { traits: { ...TRAITS, "contract-file": { url: "x" } } }, "Upload field with a value"],
     ["a tag cannot be read as ids", () => {}, { traits: { ...TRAITS, contacts: { values: [{ name: "A" }] } } }, "cannot be converted to ids"],
+    ["a checkbox cannot be read", () => {}, { traits: { ...TRAITS, managed: "Yes" } }, "cannot be read as true or false"],
     ["a trait is not on the type", () => {}, { traits: { ...TRAITS, extra: "x" } }, "not defined by its type"],
     ["a required field is empty", () => {}, { traits: { ...TRAITS, title: "" } }, "would be empty"],
     ["a blocked value is held", () => (process.env[BLOCKED] = `${TYPE_ID}:status=open`), {}, `"status" on this record is "open", a value ${BLOCKED} blocks`],
