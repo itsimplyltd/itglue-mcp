@@ -2,11 +2,8 @@
  * list_contacts: one organisation's contacts, so a contact's id can be found for update_asset_links.
  * Names, titles and ids only: email addresses, phone numbers and notes are never returned.
  */
-import { isRestrictedItem } from "./restricted.js";
-import { fail, ok, type RawClient, type RawResource, type ToolResult } from "./flexible-asset-update.js";
-
-const PAGE_SIZE = 1000;
-const MAX_PAGES = 10;
+import { readOrgRows } from "./org-rows.js";
+import { fail, ok, type RawClient, type ToolResult } from "./flexible-asset-update.js";
 
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
@@ -21,17 +18,7 @@ export async function listContacts(client: RawClient, args: Record<string, unkno
   if (wanted !== undefined && wanted !== null && typeof wanted !== "string") return fail("name must be text");
   const needle = text(wanted).toLowerCase();
 
-  // Every page is read, or the call fails: a partial list could hide the right person.
-  const all: RawResource[] = [];
-  for (let page = 1; ; page++) {
-    const doc = await client.getRaw(`/organizations/${org}/relationships/contacts`, { page: { size: PAGE_SIZE, number: page } });
-    all.push(...(Array.isArray(doc.data) ? doc.data : doc.data ? [doc.data] : []));
-    const next = (doc as { meta?: Record<string, unknown> }).meta?.["next-page"];
-    if (next === null || next === undefined || next === "") break;
-    if (page >= MAX_PAGES) throw new Error(`organisation ${org} has more than ${PAGE_SIZE * MAX_PAGES} contacts`);
-  }
-  const own = all.filter((r) => String(r.attributes?.["organization-id"] ?? "") === org);
-  const visible = own.filter((r) => !isRestrictedItem(r));
+  const { visible, hidden, unattributed: dropped } = await readOrgRows(client, org, "contacts");
   const reports = (key: string) => visible.filter((r) => typeof r.attributes?.[key] === "boolean").length;
 
   // IT Glue does not document how its own name filters match, so matching is done here.
@@ -51,8 +38,6 @@ export async function listContacts(client: RawClient, args: Record<string, unkno
     .filter((c) => c.name.toLowerCase().includes(needle))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const hidden = own.length - visible.length;
-  const dropped = all.length - own.length;
   return ok({
     organization_id: org,
     count: contacts.length,

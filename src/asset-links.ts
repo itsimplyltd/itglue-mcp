@@ -309,6 +309,20 @@ export async function updateAssetLinks(
         await Promise.all(linked.slice(i, i + READ_BATCH).map(async (l) => { l.label = await linkedContactLabel(client, l.id); }));
       }
     }
+    // The value embedded in the record has no status, so a configuration being removed is read for it.
+    // For display only: no outcome stops the removal.
+    if (kind.path === "configurations") {
+      const removed = linked.filter((l) => remove.includes(String(l.id)));
+      for (let i = 0; i < removed.length; i += READ_BATCH) {
+        await Promise.all(removed.slice(i, i + READ_BATCH).map(async (l) => {
+          const r = await readEndpoint(client, kind.path, String(l.id), false);
+          const status = attrsOf(r)["configuration-status-name"];
+          if (typeof r !== "string" && typeof status === "string" && status !== "") {
+            l.label = labelOf(kind.path, r.id, r.name, undefined, attrsOf(r)[CONFIGURATION_TYPE] ?? null, status);
+          }
+        }));
+      }
+    }
     const isLinked = (id: string) => linked.some((l) => String(l.id) === id);
 
     const warnings: string[] = [];

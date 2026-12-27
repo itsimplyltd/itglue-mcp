@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- `list_contacts` and `list_domains`: a full page that named no next page was taken to be the last. The next page is now read, so rows cannot be missed.
+- `create_flexible_asset`: the change card shows each field's label instead of its name-key.
+- `update_asset_links`: the preview now shows the status of a configuration being removed.
 - `update_asset_links`: a contact already on the field was shown as "(unnamed)". Linked contacts are now read by id and shown by full name; a restricted contact, or one that cannot be read, is described as such with its id and no name, and can still be kept or removed.
 - `list_domains`: a failed read is now returned as a tool error instead of a protocol error.
 - Guarded writes no longer claim that nothing was written after an HTTP 4xx. A refused `PATCH` has been seen to leave some of its values on the record with `updated-at` unmoved, so refused updates now re-read the record and report which fields differ, that nothing changed, or that the outcome is unknown. A refused create says to search before retrying.
@@ -19,6 +22,7 @@
 
 ### Added
 
+- `create_contact` and `update_contact`: preview-by-default creation and update of a contact. `emails` and `phones` replace the whole list, and the re-read compares the whole list because IT Glue does not document whether its `PATCH` replaces or merges it. `restricted` cannot be set and restricted contacts are refused; a contact that looks synced from another system is flagged, since IT Glue refuses to update those.
 - `list_contacts`: one organization's contacts (id, name, title, type, location; never email addresses, phone numbers or notes), read-only.
 - `contacts` may be named in `ITGLUE_FA_LINK_KINDS`, so `update_asset_links` and `create_flexible_asset` can link contacts. A contact for which IT Glue reports no restricted flag is refused.
 - `archive_flexible_asset` and `unarchive_flexible_asset`: preview-by-default archiving of a flexible asset. IT Glue has no archive endpoint for them and its `PATCH` deletes unsent traits, so every trait is resent with `archived` and re-read to verify. The same refusals as `update_flexible_asset`, plus records holding a value in `ITGLUE_FA_BLOCKED_VALUES`. Off unless the record's organization is in the new `ITGLUE_FA_ARCHIVE_ORG_IDS` (ids, or `all`).

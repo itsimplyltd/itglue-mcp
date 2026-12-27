@@ -35,6 +35,8 @@ export const GUARDED_WRITE_TOOLS: readonly string[] = [
   "delete_document_section",
   "create_location",
   "update_location",
+  "create_contact",
+  "update_contact",
   "create_attachment",
   "archive_configuration",
   "unarchive_configuration",

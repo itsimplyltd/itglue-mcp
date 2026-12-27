@@ -24,6 +24,7 @@ import { applyUntrustedContentMarkers } from "./utils/untrusted-content.js";
 import { applyRestrictedFilter, parentRestrictionRefusal, rawDocIsRestricted, restrictedRefusal } from "./restricted.js";
 import { invalidIdArgument, positiveIntId } from "./id-guard.js";
 import { listContacts } from "./contacts.js";
+import { contactEntries, createContact, updateContact } from "./contact-writes.js";
 import { listDomains, updateAssetDomains, DOMAIN_TYPES_ENV } from "./domains.js";
 import { linkSettingsFrom, updateAssetLinks } from "./asset-links.js";
 import { ARCHIVE_ORGS_ENV, archiveFlexibleAsset } from "./flexible-asset-archive.js";
@@ -1334,6 +1335,54 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
           required: ["organization_id"],
         },
         annotations: { readOnlyHint: true },
+      },
+      {
+        name: "create_contact",
+        description:
+          "Create a contact (a person) in an IT Glue organization. If the organization's contacts are synced from Autotask, add the person there instead; the preview warns when that looks to be the case.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            organization_id: { type: ["string", "number"], description: "Organization ID (positive integer)" },
+            first_name: { type: "string", description: "First name" },
+            last_name: { type: "string", description: "Last name" },
+            title: { type: "string", description: "Job title" },
+            contact_type: { type: "string", description: "Name of an IT Glue contact type, such as Approver; a name that does not exist is refused with the list of those that do" },
+            location_id: { type: ["string", "number"], description: "ID of one of the same organization's locations (see search_locations)" },
+            important: { type: "boolean", description: "Mark as an important contact" },
+            notes: { type: "string", description: "Notes. Never put a password in them" },
+            emails: contactEntries("email addresses", {}),
+            phones: contactEntries("phone numbers", {
+              extension: { type: "string", description: "Extension, digits only" },
+              type: { type: "string", enum: ["phone", "fax"], description: "Default phone" },
+            }),
+          },
+          required: ["organization_id", "first_name"],
+        },
+      },
+      {
+        name: "update_contact",
+        description:
+          "Update a contact in IT Glue. Only the fields you supply are changed, but emails and phones each replace the whole list, so include the entries to keep. A contact cannot be restricted, unrestricted, moved to another organization or deleted with this tool, and IT Glue refuses changes to a contact synced from another system such as Autotask.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: ["string", "number"], description: "Contact ID (see list_contacts)" },
+            first_name: { type: "string", description: "First name" },
+            last_name: { type: "string", description: "Last name" },
+            title: { type: "string", description: "Job title" },
+            contact_type: { type: "string", description: "Name of an IT Glue contact type, such as Approver; a name that does not exist is refused with the list of those that do" },
+            location_id: { type: ["string", "number"], description: "ID of one of the same organization's locations (see search_locations)" },
+            important: { type: "boolean", description: "Mark as an important contact" },
+            notes: { type: "string", description: "Notes. Never put a password in them" },
+            emails: contactEntries("email addresses", {}),
+            phones: contactEntries("phone numbers", {
+              extension: { type: "string", description: "Extension, digits only" },
+              type: { type: "string", enum: ["phone", "fax"], description: "Default phone" },
+            }),
+          },
+          required: ["id"],
+        },
       },
       // Locations
       {
@@ -2669,6 +2718,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "update_location":
         return updateLocation(client, (args ?? {}) as Record<string, unknown>);
+
+      case "create_contact":
+        return await createContact(client, (args ?? {}) as Record<string, unknown>, process.env.ITGLUE_FA_TOKEN_SECRET);
+
+      case "update_contact":
+        return await updateContact(client, (args ?? {}) as Record<string, unknown>);
 
       // Passwords
       case "search_passwords": {

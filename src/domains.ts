@@ -6,14 +6,12 @@
  * GET /organizations/:id/relationships/domains). There is no create, update or delete, so a domain
  * IT Glue does not hold yet has to be added in its web UI.
  */
-import { isRestrictedItem } from "./restricted.js";
+import { readOrgRows } from "./org-rows.js";
 import {
   fail, idOf, isPlainObject, ok, updateFlexibleAsset,
-  type FieldDef, type RawClient, type RawResource, type TagPlan, type TagPlanContext, type ToolResult,
+  type FieldDef, type RawClient, type TagPlan, type TagPlanContext, type ToolResult,
 } from "./flexible-asset-update.js";
 
-const PAGE_SIZE = 1000;
-const MAX_PAGES = 10;
 const MAX_NAMES = 50;
 
 export const DOMAIN_TYPES_ENV = "ITGLUE_FA_DOMAIN_TYPE_IDS";
@@ -28,20 +26,10 @@ const canon = (s: string) => s.trim().toLowerCase().replace(/\.$/, "");
 
 /** Every unrestricted domain of one organisation. Throws rather than return a partial list. */
 async function readDomains(client: RawClient, orgId: string): Promise<{ domains: Domain[]; hidden: number; unattributed: number }> {
-  const all: RawResource[] = [];
-  for (let page = 1; ; page++) {
-    const doc = await client.getRaw(`/organizations/${orgId}/relationships/domains`, { page: { size: PAGE_SIZE, number: page } });
-    all.push(...(Array.isArray(doc.data) ? doc.data : doc.data ? [doc.data] : []));
-    const next = (doc as { meta?: Record<string, unknown> }).meta?.["next-page"];
-    if (next === null || next === undefined || next === "") break;
-    if (page >= MAX_PAGES) throw new Error(`organisation ${orgId} has more than ${PAGE_SIZE * MAX_PAGES} domains`);
-  }
-  // Same-organisation check on every row: never trust the path alone for what may be linked.
-  const own = all.filter((r) => String(r.attributes?.["organization-id"] ?? "") === orgId);
-  const visible = own.filter((r) => !isRestrictedItem(r));
+  const { visible, hidden, unattributed } = await readOrgRows(client, orgId, "domains");
   return {
-    hidden: own.length - visible.length,
-    unattributed: all.length - own.length,
+    hidden,
+    unattributed,
     domains: visible.map((r) => ({ id: String(r.id), name: String(r.attributes?.["name"] ?? ""), attributes: r.attributes ?? {} })),
   };
 }

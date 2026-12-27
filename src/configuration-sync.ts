@@ -40,14 +40,14 @@ export interface SyncBlock {
 const INCLUDE_FULL = "adapters_resources,rmm_records,rmm_adapters_resources";
 const INCLUDE_MIN = "adapters_resources";
 const REL_KEYS = ["adapters-resources", "adapters_resources", "rmm-records", "rmm_records", "rmm-adapters-resources", "rmm_adapters_resources"];
-const ATTR_FLAGS = ["psa-integration", "rmm-integration", "sync-active", "synced", "integration-type", "psa-integration-type", "rmm-integration-type"];
+export const SYNC_ATTR_FLAGS = ["psa-integration", "rmm-integration", "sync-active", "synced", "integration-type", "psa-integration-type", "rmm-integration-type"];
 const NAME_ATTRS = ["adapter-name", "adapter", "integration-name", "integration-type", "rmm-integration-type", "psa-integration-type", "resource-type", "name"];
 
 function isAdapterType(t: string | undefined): boolean {
   return !!t && /adapters?[-_]?resources?|rmm[-_]?records?/i.test(t);
 }
 
-function falsey(v: unknown): boolean {
+export function falsey(v: unknown): boolean {
   if (v === null || v === undefined || v === false || v === "") return true;
   if (typeof v === "string") return /^(false|disabled|none|off|inactive|manual)$/i.test(v.trim());
   return false;
@@ -103,7 +103,7 @@ export function detectConfigSync(doc: RawDoc | null | undefined, includeUsed: st
   signals["includedAdapterResources"] = includedHits;
 
   const attrSignals: Record<string, unknown> = {};
-  for (const k of ATTR_FLAGS) {
+  for (const k of SYNC_ATTR_FLAGS) {
     const v = res.attributes?.[k];
     if (v !== undefined) {
       attrSignals[k] = v;
