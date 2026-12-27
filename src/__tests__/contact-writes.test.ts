@@ -134,6 +134,13 @@ describe("create_contact", () => {
     expect(result.text).toContain("does not report this organisation");
   });
 
+  it("warns when the new contact has an email or phone, and only then", async () => {
+    const warned = async (extra: Attrs) => (await call("create_contact", { ...NEW, ...extra })).json()._card.warnings.join(" ").includes("confirmed them with the client");
+    expect(await warned({ emails: [{ value: "pat@example.com" }] })).toBe(true);
+    expect(await warned({ phones: [{ value: "03 555 0100" }] })).toBe(true);
+    expect(await warned({ emails: [], title: "Director" })).toBe(false);
+  });
+
   it("needs the token of an identical preview, once", async () => {
     expect((await call("create_contact", { ...NEW, confirm: true })).text).toContain("preview_token");
     const token = (await call("create_contact", NEW)).json().preview_token;
@@ -251,7 +258,7 @@ describe("update_contact", () => {
 
   it("warns before details used to check who is asking are changed, and only then", async () => {
     for (const args of [{ emails: [] }, { phones: [{ value: "03 555 0100" }] }, { contact_type: "End User" }]) {
-      expect((await update(args)).json()._card.warnings.join(" ")).toContain("confirmed the new details with the client");
+      expect((await update(args)).json()._card.warnings.join(" ")).toContain("confirmed them with the client");
     }
     expect((await update({ title: "Director", contact_type: "Approver" })).json()._card.warnings).toEqual([]);
   });

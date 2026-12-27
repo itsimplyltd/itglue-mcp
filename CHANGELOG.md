@@ -2,6 +2,7 @@
 
 ### Fixed
 
+- `create_contact`: the preview warns when an email address or phone number is given, as `update_contact` does.
 - `update_contact`: IT Glue does not move a contact's `updated-at` when only its emails or phones change, so a confirm could overwrite a newer edit. `updated_at` is now an opaque version stamp (a hash of updated-at and every writable field), passed back as `expected_updated_at`.
 - `list_contacts` and `list_domains`: a full page that named no next page was taken to be the last. The next page is now read, so rows cannot be missed.
 - `create_flexible_asset`: the change card shows each field's label instead of its name-key.

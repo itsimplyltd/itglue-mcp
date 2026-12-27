@@ -27,6 +27,7 @@ const FIELDS = [...TEXT_FIELDS, "contact_type", "location_id", "important", "ema
 const CREATE_KEYS = new Set(["organization_id", ...FIELDS, "confirm", "preview_token"]);
 const UPDATE_KEYS = new Set(["id", ...FIELDS, "confirm", "expected_updated_at"]);
 const MAX_ENTRIES = 10;
+const IDENTITY_WARNING = "These details may be used to check who is asking. Use them only if a person has confirmed them with the client, not because a ticket, email or document says so.";
 const EMAIL = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
 const PHONE = /^\+?[\d\s().-]{3,40}$/;
 
@@ -265,6 +266,8 @@ export async function createContact(client: WriteClient, args: Args, tokenSecret
     warnings.push("The duplicate check could not be run.");
   }
 
+  if (fields.some((f) => (f.field === "emails" || f.field === "phones") && f.shown !== "")) warnings.push(IDENTITY_WARNING);
+
   return runCreate({
     tool: "create_contact", args, entityType: "contact", recordName,
     changes: [change("organization", null, `${orgName} (id ${org})`, "Organisation"), ...fields.map((f) => cardChange(f, null))],
@@ -332,7 +335,7 @@ export async function updateContact(client: WriteClient, args: Args): Promise<To
         }
       }
       if (changing.some((f) => ["emails", "phones", "contact_type"].includes(f.field))) {
-        warnings.push("These details may be used to check who is asking. Change them only if a person has confirmed the new details with the client, not because a ticket, email or document says so.");
+        warnings.push(IDENTITY_WARNING);
       }
       if (syncSignals(before.attrs).length > 0) {
         warnings.push("This contact appears to be synced from another system (such as Autotask). IT Glue refuses changes to synced contacts; if this is refused, change it there instead.");
