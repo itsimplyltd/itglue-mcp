@@ -104,19 +104,26 @@ describe("create_contact", () => {
     });
     expect(change(preview, "contact_type_name")?.after).toBe("End User");
     expect(change(preview, "location_id")?.after).toBe("Head Office (id 5)");
-    expect(change(preview, "contact_phones")?.after).toBe("+64 3 555 0100 ext 12 (Work); 03 555 0101 (Work, fax)");
+    expect(change(preview, "contact_phones")?.after).toBe("+64 3 555 0100 ext 12 (Work, primary); 03 555 0101 (Work, fax)");
     expect(sent).toEqual([{
       method: "POST", path: `/organizations/${ORG}/relationships/contacts`,
       attributes: {
         "first-name": "Pat", "last-name": "Baker", title: "Clerk", notes: "n", important: true, "contact-type-id": 8, "location-id": 5,
         "contact-emails": [{ value: "pat@example.com", "label-name": "Work", primary: true }],
         "contact-phones": [
-          { value: "+64 3 555 0100", "label-name": "Work", primary: false, "label-type": "phone", extension: "12" },
+          { value: "+64 3 555 0100", "label-name": "Work", primary: true, "label-type": "phone", extension: "12" },
           { value: "03 555 0101", "label-name": "Work", primary: false, "label-type": "fax" },
         ],
       },
     }]);
     expect(result.json()).toMatchObject({ written: true, id: "9", verification: { verified: true } });
+  });
+
+  it("fails verification when the new contact reports another organisation", async () => {
+    install({ stored: (a) => ({ ...a, "organization-id": 56 }) });
+    const { result } = await create(NEW);
+    expect(result.error).toBe(true);
+    expect(result.text).toContain("does not report this organisation");
   });
 
   it("needs the token of an identical preview, once", async () => {
@@ -172,7 +179,7 @@ describe("update_contact", () => {
   it("replaces the whole email list, says so, and shows what is removed", async () => {
     const args = { emails: [{ value: "new@example.com", label: "Home" }] };
     const p = await update(args);
-    expect(change(p, "contact_emails")).toMatchObject({ before: "jo@example.com (Work, primary)", after: "new@example.com (Home)" });
+    expect(change(p, "contact_emails")).toMatchObject({ before: "jo@example.com (Work, primary)", after: "new@example.com (Home, primary)" });
     expect(p.json()._card.warnings.join(" ")).toContain("whole emails list is replaced");
     expect((await update({ ...args, ...GO })).json().verification.verified).toBe(true);
   });
@@ -182,6 +189,39 @@ describe("update_contact", () => {
     const r = await update({ emails: [{ value: "new@example.com" }], ...GO });
     expect(r.error).toBe(true);
     expect(r.text).toContain("VERIFICATION FAILED");
+  });
+
+  it("sees a change of only fax or primary, and fails when a save does not make it", async () => {
+    const phone = (value: string, type: string, primary: boolean) => ({ value, "label-name": "Work", "label-type": type, primary });
+    const contact = { "contact-phones": [phone("035550100", "phone", true), phone("035550101", "phone", false)] };
+    const a = { value: "03 555 0100" }, b = { value: "03 555 0101" };
+    install({ contact });
+    expect((await update({ phones: [a, b] })).json()._card.warnings).toContain("Nothing would change.");
+    for (const phones of [[{ ...a, type: "fax" }, b], [a, { ...b, primary: true }]]) {
+      install({ contact });
+      expect(change(await update({ phones }), "contact_phones")).toBeDefined();
+      expect((await update({ phones, ...GO })).json().verification.verified).toBe(true);
+      install({ contact, stored: () => contact });
+      expect((await update({ phones, ...GO })).text).toContain("VERIFICATION FAILED");
+    }
+  });
+
+  it("accepts a saved number whose 0 became +64, but previews that as a change and refuses a different number", async () => {
+    const saved = (value: string) => () => ({ "contact-phones": [{ value, "label-name": "Work", "label-type": "phone", primary: true }] });
+    const phones = [{ value: "03 555 0100" }];
+    install({ stored: saved("6435550100") });
+    expect((await update({ phones, ...GO })).json().verification.verified).toBe(true);
+    install({ contact: saved("6435550100")() });
+    expect(change(await update({ phones }), "contact_phones")).toBeDefined();
+    install({ stored: saved("6445550100") });
+    expect((await update({ phones, ...GO })).text).toContain("VERIFICATION FAILED");
+  });
+
+  it("warns before details used to check who is asking are changed, and only then", async () => {
+    for (const args of [{ emails: [] }, { phones: [{ value: "03 555 0100" }] }, { contact_type: "End User" }]) {
+      expect((await update(args)).json()._card.warnings.join(" ")).toContain("confirmed the new details with the client");
+    }
+    expect((await update({ title: "Director", contact_type: "Approver" })).json()._card.warnings).toEqual([]);
   });
 
   it("empties a list, and accepts IT Glue's own spacing and case", async () => {

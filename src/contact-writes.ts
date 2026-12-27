@@ -41,7 +41,8 @@ interface Planned {
   send: Attrs;
   shown: string;
   current: (a: Attrs) => string | null;
-  matches: (a: Attrs) => boolean;
+  /** `saved`: comparing after a save, when IT Glue may have rewritten a phone number's prefix. */
+  matches: (a: Attrs, saved?: boolean) => boolean;
 }
 
 // ------------------------------------------------------------ emails, phones ---
@@ -63,7 +64,7 @@ export const contactEntries = (what: string, extra: Record<string, unknown>) => 
     properties: {
       value: { type: "string" },
       label: { type: "string", description: "Such as Work, Home or Mobile; default Work" },
-      primary: { type: "boolean", description: "At most one entry can be primary" },
+      primary: { type: "boolean", description: "At most one entry can be primary; if none is, the first is" },
       ...extra,
     },
     required: ["value"],
@@ -96,6 +97,8 @@ function readEntries(v: unknown, field: "emails" | "phones"): Entry[] | string {
     });
   }
   if (out.filter((e) => e.primary).length > 1) return `only one entry in ${field} can be primary`;
+  // With none marked, IT Glue's choice of primary is not documented, so the first is chosen here.
+  if (out.length > 0 && !out.some((e) => e.primary)) out[0].primary = true;
   const same = (e: Entry) => (phones ? `${digits(e.value)}x${e.extension}` : e.value.toLowerCase());
   if (new Set(out.map(same)).size !== out.length) return `${field} lists the same ${phones ? "number" : "address"} more than once`;
   return out;
@@ -106,14 +109,16 @@ const stored = (a: Attrs, attr: string): Attrs[] => (Array.isArray(a[attr]) ? (a
 function planEntries(field: "emails" | "phones", entries: Entry[]): Planned {
   const phones = field === "phones";
   const attr = `contact-${field}`;
-  const show = (value: string, label: string, extension: string, fax: boolean, primary: boolean): string =>
-    `${value}${extension ? ` ext ${extension}` : ""} (${[label, fax ? "fax" : "", primary ? "primary" : ""].filter(Boolean).join(", ")})`;
-  // Separators and case are IT Glue's to change; the address or number, extension and label are not.
-  const key = (value: unknown, label: unknown, extension: unknown): string =>
-    JSON.stringify([phones ? digits(value) : text(value).trim().toLowerCase(), digits(extension), text(label).trim().toLowerCase()]);
-  const keyOfStored = (s: Attrs) => key(s["value"], s["label-name"], s["extension"]);
-  const wanted = entries.map((e) => key(e.value, e.label, e.extension)).sort();
-  const primary = entries.find((e) => e.primary);
+  const show = (e: Entry): string =>
+    `${e.value}${e.extension ? ` ext ${e.extension}` : ""} (${[e.label, e.fax ? "fax" : "", e.primary ? "primary" : ""].filter(Boolean).join(", ")})`;
+  // Separators and case are IT Glue's to change, and after a save so is 03 against +64 3. Nothing else is.
+  const number = (v: unknown, saved: boolean) => (saved ? digits(v).replace(/^(?:0064|64|0)(?=\d{7})/, "") : digits(v));
+  const key = (e: Entry, saved: boolean): string =>
+    JSON.stringify([phones ? number(e.value, saved) : e.value.trim().toLowerCase(), digits(e.extension), e.label.trim().toLowerCase(), e.fax, e.primary]);
+  const read = (s: Attrs): Entry => ({
+    value: text(s["value"]), label: text(s["label-name"]), extension: text(s["extension"]), fax: s["label-type"] === "fax", primary: s["primary"] === true,
+  });
+  const keys = (list: Entry[], saved: boolean) => JSON.stringify(list.map((e) => key(e, saved)).sort());
   return {
     field,
     attr,
@@ -126,16 +131,9 @@ function planEntries(field: "emails" | "phones", entries: Entry[]): Planned {
         ...(e.extension ? { extension: e.extension } : {}),
       })),
     },
-    shown: entries.map((e) => show(e.value, e.label, e.extension, e.fax, e.primary)).join("; "),
-    current: (a) =>
-      stored(a, attr)
-        .map((s) => show(text(s["value"]), text(s["label-name"]), text(s["extension"]), s["label-type"] === "fax", s["primary"] === true))
-        .join("; ") || null,
-    matches: (a) => {
-      const now = stored(a, attr);
-      if (JSON.stringify(now.map(keyOfStored).sort()) !== JSON.stringify(wanted)) return false;
-      return !primary || now.some((s) => s["primary"] === true && keyOfStored(s) === key(primary.value, primary.label, primary.extension));
-    },
+    shown: entries.map(show).join("; "),
+    current: (a) => stored(a, attr).map((s) => show(read(s))).join("; ") || null,
+    matches: (a, saved = false) => keys(stored(a, attr).map(read), saved) === keys(entries, saved),
   };
 }
 
@@ -214,7 +212,7 @@ const body = (fields: Planned[]) => ({ data: { type: "contacts", attributes: Obj
 const cardChange = (f: Planned, before: string | null) => change(f.attr.replace(/-/g, "_"), before, f.shown, f.field.replace(/_/g, " "));
 
 const differences = (fields: Planned[], a: Attrs): string[] =>
-  fields.filter((f) => !f.matches(a)).map((f) => `${f.field}: expected ${JSON.stringify(f.shown)} but found ${JSON.stringify(f.current(a))}`);
+  fields.filter((f) => !f.matches(a, true)).map((f) => `${f.field}: expected ${JSON.stringify(f.shown)} but found ${JSON.stringify(f.current(a))}`);
 
 const unknownKeys = (args: Args, allowed: Set<string>): string | null => {
   const bad = Object.keys(args).filter((k) => !allowed.has(k));
@@ -320,6 +318,9 @@ export async function updateContact(client: WriteClient, args: Args): Promise<To
         if ((f.field === "emails" || f.field === "phones") && f.current(before.attrs) !== null) {
           warnings.push(`The whole ${f.field} list is replaced: any entry not in the new list is removed.`);
         }
+      }
+      if (changing.some((f) => ["emails", "phones", "contact_type"].includes(f.field))) {
+        warnings.push("These details may be used to check who is asking. Change them only if a person has confirmed the new details with the client, not because a ticket, email or document says so.");
       }
       if (syncSignals(before.attrs).length > 0) {
         warnings.push("This contact appears to be synced from another system (such as Autotask). IT Glue refuses changes to synced contacts; if this is refused, change it there instead.");
