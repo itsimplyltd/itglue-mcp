@@ -13,6 +13,7 @@ import { isConfirm } from "./confirm-flag.js";
 import { SYNC_ATTR_FLAGS, falsey } from "./configuration-sync.js";
 import { contactName } from "./contacts.js";
 import { fail, isPlainObject, type RawClient, type RawResource, type ToolResult } from "./flexible-asset-update.js";
+import { createHash } from "node:crypto";
 import { posInt, res, runCreate, runExisting, snapOf, type WriteClient } from "./guarded-writes.js";
 import { readOrgRows } from "./org-rows.js";
 import { rawDocIsRestricted, RESTRICTED_MESSAGE } from "./restricted.js";
@@ -286,6 +287,17 @@ export async function createContact(client: WriteClient, args: Args, tokenSecret
   });
 }
 
+/**
+ * IT Glue does not move a contact's updated-at when only its emails or phones change (seen 2026-12-27),
+ * so updated-at alone would let a confirm overwrite a newer edit. The guard value is a hash of
+ * updated-at and everything this tool can write, returned as updated_at.
+ */
+function contactStamp(a: Attrs): string | null {
+  if (!a["updated-at"]) return null;
+  const held = ["updated-at", "first-name", "last-name", "title", "notes", "contact-type-id", "location-id", "important", "contact-emails", "contact-phones"].map((k) => a[k] ?? null);
+  return `sha256:${createHash("sha256").update(JSON.stringify(held)).digest("hex").slice(0, 32)}`;
+}
+
 export async function updateContact(client: WriteClient, args: Args): Promise<ToolResult> {
   const bad = unknownKeys(args, UPDATE_KEYS);
   if (bad) return fail(bad);
@@ -310,7 +322,7 @@ export async function updateContact(client: WriteClient, args: Args): Promise<To
     fields: { organization: { id: org, name: text(attrs["organization-name"]) || null }, sync_signals: syncSignals(attrs) },
     read: async () => {
       const snap = snapOf(await read());
-      return { ...snap, name: contactName(snap.attrs) || null };
+      return { ...snap, stamp: contactStamp(snap.attrs), name: contactName(snap.attrs) || null };
     },
     plan: (before, warnings) => {
       changing = planned.filter((f) => !f.matches(before.attrs));

@@ -82,8 +82,16 @@ async function create(args: Attrs) {
   expect(preview.error, preview.text).toBe(false);
   return { preview, result: await call("create_contact", preview.json()._card.confirmArgs) };
 }
-const update = (args: Attrs) => call("update_contact", { id: 9, ...args });
-const GO = { confirm: true, expected_updated_at: T0 };
+/** The version stamp a preview of these arguments returns. */
+const stampOf = async (args: Attrs): Promise<string> => {
+  const preview = await call("update_contact", { id: 9, ...args });
+  return preview.error ? "the preview was refused" : preview.json().updated_at;
+};
+const GO = { confirm: true, expected_updated_at: "from a preview" };
+const update = async (args: Attrs) => {
+  const { confirm: _confirm, expected_updated_at: expected, ...rest } = args;
+  return call("update_contact", { id: 9, ...args, ...(expected === GO.expected_updated_at ? { expected_updated_at: await stampOf(rest) } : {}) });
+};
 
 beforeEach(() => { mockFetch.mockReset(); install(); });
 
@@ -166,7 +174,31 @@ describe("update_contact", () => {
     expect(p.json()._card.changes).toEqual([{ field: "title", label: "title", before: "Manager", after: "Director" }]);
     const r = await update({ first_name: "Jo", title: "Director", ...GO });
     expect(sent).toEqual([{ method: "PATCH", path: "/contacts/9", attributes: { title: "Director" } }]);
-    expect(r.json()).toMatchObject({ written: true, record: "Jo Able", updated_at: T1, verification: { verified: true } });
+    expect(r.json()).toMatchObject({ written: true, record: "Jo Able", updated_at: expect.stringMatching(/^sha256:/), verification: { verified: true } });
+  });
+
+  it("refuses a confirm when only the emails or phones changed since the preview, though updated-at did not move", async () => {
+    const entry = (value: string) => ({ value, "label-name": "Work", "label-type": "phone", primary: true });
+    const args = { phones: [{ value: "03 555 0100" }] };
+    const expected_updated_at = await stampOf(args);
+    expect(expected_updated_at).toMatch(/^sha256:/);
+    for (const contact of [{ "contact-phones": [entry("035550199")] }, { "contact-emails": [entry("newer@example.com")] }]) {
+      install({ contact });
+      expect((await update({ ...args, confirm: true, expected_updated_at })).text).toContain("re-run the preview");
+      expect(sent).toEqual([]);
+    }
+    install();
+    expect((await update({ ...args, confirm: true, expected_updated_at })).json().verification.verified).toBe(true);
+  });
+
+  it("does not take the plain updated-at in place of the stamp", async () => {
+    expect((await update({ title: "x", confirm: true, expected_updated_at: T0 })).text).toContain("re-run the preview");
+    expect(sent).toEqual([]);
+  });
+
+  it("does not treat short numbers as equal because of a leading 0", async () => {
+    install({ stored: () => ({ "contact-phones": [{ value: "111222", "label-name": "Work", "label-type": "phone", primary: true }] }) });
+    expect((await update({ phones: [{ value: "0111222" }], ...GO })).text).toContain("VERIFICATION FAILED");
   });
 
   it("needs a current expected_updated_at", async () => {
