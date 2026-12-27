@@ -144,7 +144,7 @@ export function linkDecision(settings: LinkSettings, typeId: string, fields: Fie
   if (field.kind !== "Tag") return no(`"${name}" is a ${field.kind} field, not a Tag field`);
   const kind = kindOf(field.tagType);
   if (!kind) {
-    if (normTagType(field.tagType) === "domains") return no(`"${name}" links to Domains, which are changed only with update_asset_domains`);
+    if (normTagType(field.tagType) === "domains") return no(`"${name}" links to Domains, which are set by name with create_flexible_asset's domains or changed with update_asset_domains`);
     return no(`"${name}" has ${field.tagType ? `tag-type "${field.tagType}"` : "no tag-type"}, which this tool does not support (Configurations, Locations, Contacts or Passwords only)`);
   }
   if (field.id === null && (blocked || passwordIds)) {

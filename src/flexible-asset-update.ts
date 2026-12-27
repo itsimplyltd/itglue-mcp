@@ -177,6 +177,18 @@ export function tagReadToWrite(v: unknown): unknown {
   return idOf(v);
 }
 
+/** Said on every preview that would save free text: IT Glue shows it to everyone with read access. */
+export const FREE_TEXT_WARNING =
+  "Never put a password or login details in a text field such as notes: everyone with IT Glue read access can see it. Check the text before confirming; passwords belong in IT Glue's Passwords.";
+
+export function freeTextWarnings(fields: FieldDef[], requested: Record<string, unknown>): string[] {
+  const text = fields.some((f) => {
+    const v = requested[f.nameKey];
+    return (f.kind === "Text" || f.kind === "Textbox") && typeof v === "string" && v.trim() !== "";
+  });
+  return text ? [FREE_TEXT_WARNING] : [];
+}
+
 /** Canonical form for equality checks. */
 export function norm(kind: string, v: unknown): unknown {
   if (kind === "Checkbox") return v === true || v === "true";
@@ -515,7 +527,8 @@ export async function updateFlexibleAsset(
         before: k in before.traits ? before.traits[k] : null,
         after: requested[k],
       }));
-  const planNotes = plan && plan.warnings.length > 0 ? { warnings: plan.warnings } : {};
+  const warnings = plan ? plan.warnings : freeTextWarnings(fields, requested);
+  const planNotes = warnings.length > 0 ? { warnings } : {};
   const untouched = Object.keys(full).filter((k) => !(k in requested) && !passwordKeys.includes(k));
   const passwordNotes = passwordKeys.map((k) => `${k}: link resent; the password value was not checked`);
 
@@ -523,7 +536,7 @@ export async function updateFlexibleAsset(
     cardFor(
       "update", "flexible asset", before.name, before.url,
       changes.map((c) => cardChange(c.key, c.before, c.after, plan?.linksTo ? `${plan.label} (${plan.linksTo})` : undefined)),
-      [...(plan?.warnings ?? []), ...(unvalidated.length > 0 ? [unvalidatedSelectOutput(unvalidated).warning as string] : [])],
+      [...warnings, ...(unvalidated.length > 0 ? [unvalidatedSelectOutput(unvalidated).warning as string] : [])],
       confirmArgs
     );
 

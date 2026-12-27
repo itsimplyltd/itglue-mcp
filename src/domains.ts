@@ -59,7 +59,7 @@ export async function listDomains(client: RawClient, args: Record<string, unknow
   });
 }
 
-function readNames(v: unknown, label: string): string[] | string {
+export function readNames(v: unknown, label: string): string[] | string {
   if (v === undefined || v === null) return [];
   if (!Array.isArray(v) || !v.every((x) => typeof x === "string" && x.trim() !== "")) return `${label} must be a list of domain names`;
   if (v.length > MAX_NAMES) return `${label} takes at most ${MAX_NAMES} domain names`;
@@ -69,7 +69,7 @@ function readNames(v: unknown, label: string): string[] | string {
 const isDomainsType = (t: unknown) => typeof t === "string" && t.toLowerCase().replace(/[^a-z]/g, "") === "domains";
 
 /** The type's one Tag field that links to domains, or why there is none. */
-function domainField(fields: FieldDef[], traits: Record<string, unknown>): FieldDef | string {
+export function domainField(fields: FieldDef[], traits: Record<string, unknown>): FieldDef | string {
   const found = fields.filter((f) => {
     if (f.kind !== "Tag") return false;
     if (f.tagType) return isDomainsType(f.tagType);
@@ -80,6 +80,39 @@ function domainField(fields: FieldDef[], traits: Record<string, unknown>): Field
   return found.length === 0
     ? "this record's asset type has no field that links to domains"
     : `this record's asset type has more than one field that links to domains (${found.map((f) => f.nameKey).join(", ")}), so the field to change is ambiguous`;
+}
+
+/** Is this type opened for domain links? It must also be a writable type, which the callers check. */
+export const isDomainType = (setting: string | undefined, typeId: string) =>
+  (setting ?? "").split(",").some((x) => x.trim() === typeId);
+
+/** Names, already put through readNames, to the organisation's own domain records; or why not. */
+export async function resolveDomains(
+  client: RawClient,
+  organizationId: string,
+  names: string[]
+): Promise<{ id: number; name: string }[] | string> {
+  if (names.length === 0) return [];
+  let domains: Domain[];
+  let unattributed: number;
+  try {
+    ({ domains, unattributed } = await readDomains(client, organizationId));
+  } catch {
+    return "this organisation's domains could not be read, so the names cannot be checked";
+  }
+  const found: { id: number; name: string }[] = [];
+  const missing: string[] = [];
+  for (const name of names) {
+    const hits = domains.filter((d) => canon(d.name) === name);
+    if (hits.length > 1) return `${name} is in this organisation's IT Glue domain list ${hits.length} times, so which one to link is ambiguous`;
+    const id = hits.length === 1 ? idOf(hits[0].id) : null;
+    if (id === null) missing.push(name);
+    else found.push({ id: Number(id), name: hits[0].name });
+  }
+  if (missing.length > 0) {
+    return `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not in this organisation's IT Glue domain list, or not available through this connector.${unattributed > 0 ? ` (${unattributed} row(s) IT Glue returned were left out because they are not marked as belonging to this organisation.)` : ""} Check in IT Glue; its API cannot add domains, so a missing one has to be added there first`;
+  }
+  return found;
 }
 
 export async function updateAssetDomains(
@@ -119,31 +152,13 @@ export async function updateAssetDomains(
     }
 
     const warnings: string[] = [];
-    const toAdd: { id: string | number; name: string }[] = [];
-    if (add.length > 0) {
-      let domains: Domain[];
-      let unattributed: number;
-      try {
-        ({ domains, unattributed } = await readDomains(client, ctx.organizationId));
-      } catch {
-        return fail("this organisation's domains could not be read, so the names cannot be checked. Nothing was written.");
-      }
-      const missing: string[] = [];
-      for (const name of add) {
-        if (linked.some((l) => canon(l.name) === name)) {
-          warnings.push(`${name} is already on this record.`);
-          continue;
-        }
-        const hits = domains.filter((d) => canon(d.name) === name);
-        const id = hits.length === 1 ? idOf(hits[0].id) : null;
-        if (hits.length > 1) return fail(`${name} is in this organisation's IT Glue domain list ${hits.length} times, so which one to link is ambiguous. Nothing was written.`);
-        if (id === null) missing.push(name);
-        else toAdd.push({ id: Number(id), name: hits[0].name });
-      }
-      if (missing.length > 0) {
-        return fail(`${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not in this organisation's IT Glue domain list, or not available through this connector.${unattributed > 0 ? ` (${unattributed} row(s) IT Glue returned were left out because they are not marked as belonging to this organisation.)` : ""} Check in IT Glue; its API cannot add domains, so a missing one has to be added there first. Nothing was written.`);
-      }
-    }
+    const wanted = add.filter((name) => {
+      if (!linked.some((l) => canon(l.name) === name)) return true;
+      warnings.push(`${name} is already on this record.`);
+      return false;
+    });
+    const toAdd = await resolveDomains(client, ctx.organizationId, wanted);
+    if (typeof toAdd === "string") return fail(`${toAdd}. Nothing was written.`);
     for (const name of remove) {
       if (!linked.some((l) => canon(l.name) === name)) warnings.push(`${name} is not on this record.`);
     }

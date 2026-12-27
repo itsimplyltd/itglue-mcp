@@ -4,17 +4,20 @@
  * Mirrors update_flexible_asset (same type gate, same field definitions, same
  * writable kinds, same value normalisation and verification) and adds a
  * preview token, a required-field check and a duplicate-title guard. Tag fields
- * are set only through `links`, with the same target checks as update_asset_links.
+ * are set only through `links`, with the same target checks as update_asset_links, except the
+ * Domains field, which is set through `domains` with the same checks as update_asset_domains.
  */
 import { BLOCKED_VALUES_ENV, blockedValueProblem } from "./blocked-values.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { checkLinkTargets, linkDecision, linkSettingsProblem, readIds, type LinkDecision, type LinkSettings } from "./asset-links.js";
+import { DOMAIN_TYPES_ENV, domainField, isDomainType, readNames, resolveDomains } from "./domains.js";
 import {
   FA_ALLOWED_KINDS,
   checkSelectOption,
   unvalidatedSelect,
   unvalidatedSelectOutput,
   fail,
+  freeTextWarnings,
   idOf,
   isPlainObject,
   isWritableType,
@@ -107,6 +110,7 @@ function signToken(
   traits: Record<string, unknown>,
   allowDuplicate: boolean,
   links: Map<string, string[]>,
+  domains: string[],
   issuedAt: number
 ): string {
   const sorted: Record<string, unknown> = {};
@@ -117,6 +121,7 @@ function signToken(
     traits: sorted,
     allow_duplicate: allowDuplicate,
     ...(links.size > 0 ? { links: canonicalLinks(links) } : {}),
+    ...(domains.length > 0 ? { domains: [...domains].sort() } : {}),
     issued_at: issuedAt,
   });
   return `${issuedAt}.${createHmac("sha256", key).update(canonical).digest("hex")}`;
@@ -131,7 +136,8 @@ function checkToken(
   typeId: string,
   traits: Record<string, unknown>,
   allowDuplicate: boolean,
-  links: Map<string, string[]>
+  links: Map<string, string[]>,
+  domains: string[]
 ): string | null {
   const m = typeof supplied === "string" ? /^(\d{1,12})\.([0-9a-f]{64})$/.exec(supplied) : null;
   if (!m) {
@@ -144,7 +150,7 @@ function checkToken(
   if (nowSeconds - issuedAt > PREVIEW_TOKEN_TTL_SECONDS) {
     return `the preview_token has expired (valid for ${PREVIEW_TOKEN_TTL_SECONDS} seconds): run the preview again; nothing was written`;
   }
-  const expected = Buffer.from(signToken(key, organizationId, typeId, traits, allowDuplicate, links, issuedAt));
+  const expected = Buffer.from(signToken(key, organizationId, typeId, traits, allowDuplicate, links, domains, issuedAt));
   const got = Buffer.from(supplied as string);
   if (expected.length !== got.length || !timingSafeEqual(expected, got)) {
     return "the preview_token does not match these arguments (or was not issued by this server): run the preview first and pass its preview_token; nothing was written";
@@ -196,7 +202,8 @@ export async function createFlexibleAsset(
   createOrgIdsEnv?: string | undefined,
   tokenSecretEnv?: string | undefined,
   clientTypesEnv?: string | undefined,
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  domainTypesEnv: string | undefined = process.env[DOMAIN_TYPES_ENV]
 ): Promise<ToolResult> {
   const orgStr = String(args?.["organization_id"] ?? "");
   if (!/^[1-9]\d*$/.test(orgStr)) return fail("organization_id must be a positive integer");
@@ -214,6 +221,9 @@ export async function createFlexibleAsset(
 
   const links = readLinks(args?.["links"]);
   if (typeof links === "string") return fail(`${links}. Nothing was written.`);
+
+  const domains = readNames(args?.["domains"], "domains");
+  if (typeof domains === "string") return fail(`${domains}. Nothing was written.`);
 
   // 1. Type gate (empty/unset = refuse everything).
   if (!isWritableType(linkSettings.writableTypeIds, typeStr)) {
@@ -239,14 +249,18 @@ export async function createFlexibleAsset(
   const linkProblem = links.size > 0 ? linkSettingsProblem(linkSettings) : null;
   if (linkProblem) return fail(`${linkProblem}. Nothing was written.`);
 
+  if (domains.length > 0 && !isDomainType(domainTypesEnv, typeStr)) {
+    return fail(`flexible asset type ${typeStr} is not opened for domain links on this server (${DOMAIN_TYPES_ENV}). Nothing was written.`);
+  }
+
   // The token is verified (signature, expiry, skew) before any network call.
   const key = tokenKey(tokenSecretEnv);
   const nowSeconds = Math.floor(now() / 1000);
   if (confirm) {
-    const refusal = checkToken(key, suppliedToken, nowSeconds, orgStr, typeStr, requested, allowDuplicate, links);
+    const refusal = checkToken(key, suppliedToken, nowSeconds, orgStr, typeStr, requested, allowDuplicate, links, domains);
     if (refusal) return fail(refusal);
   }
-  const token = signToken(key, orgStr, typeStr, requested, allowDuplicate, links, nowSeconds);
+  const token = signToken(key, orgStr, typeStr, requested, allowDuplicate, links, domains, nowSeconds);
 
   // The organisation is always read, so the caller sees where the record will go.
   let orgName: string | null = null;
@@ -292,10 +306,19 @@ export async function createFlexibleAsset(
     planned.push({ ...decision, ids });
   }
 
+  // The type's one Domains field, found the same way as update_asset_domains finds it.
+  const domainsField = isDomainType(domainTypesEnv, typeStr) ? domainField(fields, {}) : null;
+  if (domains.length > 0 && typeof domainsField === "string") return fail(`${domainsField}. Nothing was written.`);
+  const domainsKey = domainsField !== null && typeof domainsField !== "string" ? domainsField.nameKey : null;
+
   for (const f of fields) {
     if (!f.required) continue;
     if (f.kind === "Tag") {
       if (links.has(f.nameKey)) continue;
+      if (f.nameKey === domainsKey) {
+        if (domains.length > 0) continue;
+        return fail(`required field "${f.nameKey}" links to domains and was not supplied; give the domain names in \`domains\` (see list_domains). Nothing was written.`);
+      }
       const decision = linkDecision(linkSettings, typeStr, fields, f.nameKey);
       return fail(
         decision.ok
@@ -327,7 +350,14 @@ export async function createFlexibleAsset(
     linkInfo[p.field.nameKey] = { label: p.field.label || p.field.nameKey, links_to: p.kind.plural };
     linkWarnings.push(...checked.warnings);
   }
-  const linkOutput = links.size > 0 ? { links: linkLabels, link_fields: linkInfo } : {};
+  if (domains.length > 0 && domainsField !== null && typeof domainsField !== "string") {
+    const resolved = await resolveDomains(client, orgStr, domains);
+    if (typeof resolved === "string") return fail(`${resolved}. Nothing was written.`);
+    linkIds[domainsField.nameKey] = resolved.map((d) => d.id);
+    linkLabels[domainsField.nameKey] = resolved.map((d) => d.name);
+    linkInfo[domainsField.nameKey] = { label: domainsField.label || domainsField.nameKey, links_to: "Domains" };
+  }
+  const linkOutput = Object.keys(linkIds).length > 0 ? { links: linkLabels, link_fields: linkInfo } : {};
   const passwordWarnings = (verb: "will be" | "was") =>
     fields.filter((f) => f.kind === "Password").map((f) =>
       `Password field "${f.nameKey}"${f.label ? ` (${f.label})` : ""} ${verb} left empty: passwords are never accepted by this tool, so fill it in by hand in IT Glue. Never put a password or key in any other field, such as notes.`);
@@ -377,7 +407,7 @@ export async function createFlexibleAsset(
   const dupIds = duplicate.matchingIds ?? [];
   const isDuplicate = dupIds.length > 0;
 
-  const warningsFor = (verb: "will be" | "was") => [...linkWarnings, ...passwordWarnings(verb), ...(titleWarning ? [titleWarning] : []), ...(nearWarning ? [nearWarning] : [])];
+  const warningsFor = (verb: "will be" | "was") => [...linkWarnings, ...(fields.some((f) => f.kind === "Password") ? passwordWarnings(verb) : freeTextWarnings(fields, requested)), ...(titleWarning ? [titleWarning] : []), ...(nearWarning ? [nearWarning] : [])];
   const warningOutput = (verb: "will be" | "was") => {
     const list = warningsFor(verb);
     return list.length > 0 ? { warnings: list } : {};
@@ -413,7 +443,7 @@ export async function createFlexibleAsset(
       ...unvalidatedSelectOutput(unvalidated),
       note: "Nothing was written. Call again with the same arguments plus confirm=true and preview_token to create.",
       _card: makeCard(
-        { organization_id: args?.["organization_id"], flexible_asset_type_id: args?.["flexible_asset_type_id"], traits: requested, ...(links.size > 0 ? { links: args?.["links"] } : {}), ...(allowDuplicate ? { allow_duplicate: true } : {}), confirm: true, preview_token: token },
+        { organization_id: args?.["organization_id"], flexible_asset_type_id: args?.["flexible_asset_type_id"], traits: requested, ...(links.size > 0 ? { links: args?.["links"] } : {}), ...(domains.length > 0 ? { domains: args?.["domains"] } : {}), ...(allowDuplicate ? { allow_duplicate: true } : {}), confirm: true, preview_token: token },
         null
       ),
     });
