@@ -56,6 +56,12 @@ describe("list_contacts", () => {
     expect((await list({ organization_id: ORG })).json().count).toBe(2);
   });
 
+  it("asks for the next page when a full page names none", async () => {
+    pages({ data: Array.from({ length: 1000 }, (_, i) => contact(i + 1, "A")), meta: {} }, { data: [contact(1001, "B")], meta: {} });
+    expect((await list({ organization_id: ORG })).json().count).toBe(1001);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
   it("fails rather than return part of a list", async () => {
     pages({ data: [contact(1, "A")], meta: { "next-page": 2 } });
     const r = await list({ organization_id: ORG });

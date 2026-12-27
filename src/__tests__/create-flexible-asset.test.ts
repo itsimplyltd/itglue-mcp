@@ -327,6 +327,16 @@ describe("create_flexible_asset", () => {
     expect(r.text).toContain("vendor-name");
     expect(posts()).toHaveLength(1);
   });
+
+  it("shows each field's label on the change card, or its name-key when it has none", async () => {
+    const fields = fieldsDoc();
+    (fields.data[0].attributes as Record<string, unknown>)["name"] = "Vendor (legal name)";
+    route({ fields });
+    const { changes } = JSON.parse((await call(base({ "vendor-name": "Acme", notes: "n" }))).text)._card;
+    const label = (field: string) => changes.find((c: { field: string }) => c.field === field).label;
+    expect(label("vendor-name")).toBe("Vendor (legal name)");
+    expect(label("notes")).toBe("notes");
+  });
 });
 
 describe("create_flexible_asset token and organisation gate", () => {

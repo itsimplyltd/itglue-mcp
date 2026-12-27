@@ -130,7 +130,7 @@ export const UNTRUSTED_CONTENT_TOOLS: ReadonlySet<string> = new Set<string>([
  * - update_configuration, update_flexible_asset, update_asset_domains, update_asset_links,
  *   create_flexible_asset:
  *   return a verification read-back of the stored record.
- * - create_location, update_location, create_document, create_document_section,
+ * - create_location, update_location, create_contact, update_contact, create_document, create_document_section,
  *   update_document_section, delete_document_section, create_attachment,
  *   publish_document, archive_document, unarchive_document,
  *   archive_configuration, unarchive_configuration,
@@ -151,6 +151,8 @@ const WRITE_TOOLS_WITH_STORED_TEXT: readonly string[] = [
   "create_flexible_asset",
   "create_location",
   "update_location",
+  "create_contact",
+  "update_contact",
   "create_document",
   "create_document_section",
   "update_document_section",

@@ -158,6 +158,15 @@ describe("update_asset_links records to add", () => {
     expect(patches()).toHaveLength(0);
   });
 
+  it("shows the status of a configuration being removed, and still removes one that cannot be read", async () => {
+    install({ gets: [asset(BASE)], records: { "configurations/2": record(2, { ...active, "configuration-status-name": "Inactive" }) } });
+    expect(JSON.parse((await edit("firewall", { remove: [2] })).text).changes[0].before).toEqual(["REC-2 (id 2, Server, Inactive)"]);
+    install({ gets: [asset(BASE)] });
+    const r = await edit("firewall", { remove: [2] });
+    expect(r.error).toBe(false);
+    expect(JSON.parse(r.text).changes[0].before).toEqual(["FW-01 (id 2)"]);
+  });
+
   it("adds and removes, holds every other trait unchanged and verifies", async () => {
     const after = { ...BASE, firewall: tag("Configurations", [3, "REC-3"]) };
     install({ gets: [asset(BASE), asset(BASE), asset(after, T2)], records: { "configurations/3": record(3, active) } });

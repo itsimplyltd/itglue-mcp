@@ -384,7 +384,7 @@ export async function createFlexibleAsset(
   };
   const cardChanges = [
     cardChange("organization", null, `${orgName} (id ${orgStr})`, "Organisation"),
-    ...Object.entries(sent).map(([k, v]) => cardChange(k, null, linkLabels[k]?.join("; ") ?? v, linkInfo[k] ? `${linkInfo[k].label} (${linkInfo[k].links_to})` : undefined)),
+    ...Object.entries(sent).map(([k, v]) => cardChange(k, null, linkLabels[k]?.join("; ") ?? v, linkInfo[k] ? `${linkInfo[k].label} (${linkInfo[k].links_to})` : byKey.get(k)?.label || undefined)),
   ];
   const cardWarnings: string[] = [];
   if (isDuplicate) cardWarnings.push(`${dupIds.length} existing record(s) in this organisation already have this title (ids ${dupIds.join(", ")}).`);
