@@ -1363,7 +1363,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       {
         name: "update_contact",
         description:
-          "Update a contact in IT Glue. Only the fields you supply are changed, but emails and phones each replace the whole list, so include the entries to keep. A contact cannot be restricted, unrestricted, moved to another organization or deleted with this tool, and IT Glue refuses changes to a contact synced from another system such as Autotask.",
+          "Update a contact in IT Glue. Only the fields you supply are changed, but emails and phones each replace the whole list, so include the entries to keep. A contact cannot be restricted, unrestricted, moved to another organization or deleted with this tool, and IT Glue refuses changes to a contact synced from another system such as Autotask. updated_at here is a version stamp, not a date, because IT Glue does not change a contact's updated-at when its emails or phones are edited: pass it back unchanged.",
         inputSchema: {
           type: "object",
           properties: {
