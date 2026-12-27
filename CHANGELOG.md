@@ -24,6 +24,8 @@
 
 ### Added
 
+- `create_flexible_asset`: a `domains` argument sets a type's Domains field by name, with the same checks as `update_asset_domains` and only for types in `ITGLUE_FA_DOMAIN_TYPE_IDS`, so a type with a required Domains field can now be created.
+- `create_flexible_asset` and `update_flexible_asset`: a preview that would save text warns never to put a password or login details in a text field.
 - `create_contact` and `update_contact`: preview-by-default creation and update of a contact. `emails` and `phones` replace the whole list, and the re-read compares the whole list because IT Glue does not document whether its `PATCH` replaces or merges it. `restricted` cannot be set and restricted contacts are refused; a contact that looks synced from another system is flagged, since IT Glue refuses to update those.
 - `list_contacts`: one organization's contacts (id, name, title, type, location; never email addresses, phone numbers or notes), read-only.
 - `contacts` may be named in `ITGLUE_FA_LINK_KINDS`, so `update_asset_links` and `create_flexible_asset` can link contacts. A contact for which IT Glue reports no restricted flag is refused.
