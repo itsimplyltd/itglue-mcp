@@ -565,7 +565,7 @@ export async function createDocumentSection(client: WriteClient, args: Args, tok
     tool: "create_document_section", args, entityType: "document section", recordName: docName, changes, warnings,
     fields: { document_id: docId, document: docName, section_type: apiType, content_length: content.length }, tokenSecret, now,
     create: async () => {
-      // IT Glue stores the section kind in the `resource_type` ATTRIBUTE (verified live 2026-04-23).
+      // IT Glue stores the section kind in the `resource_type` ATTRIBUTE.
       const created = await client.post<{ id?: string | number }>(`/documents/${docId}/relationships/sections`, {
         data: { type: "document-sections", attributes: { resource_type: apiType, content } },
       });

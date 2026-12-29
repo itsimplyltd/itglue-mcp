@@ -453,7 +453,7 @@ describe("writes on restricted records are refused before anything is sent", () 
   });
 });
 
-describe("id arguments must be positive integers (ITG-019)", () => {
+describe("id arguments must be positive integers", () => {
   const bad = ["5/relationships/sections?", "5/relationships/sections#", "5?x=1", "5#x", "../5", "5.0", "-5", "0", " 5", "5 "];
 
   it.each(bad)("list_document_sections refuses document_id %j before any request", async (id) => {

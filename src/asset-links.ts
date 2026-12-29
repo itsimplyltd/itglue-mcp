@@ -1,6 +1,6 @@
 /**
  * update_asset_links: link or unlink EXISTING records on one Tag field of a flexible asset
- * (MCP-Gateway#204). It never creates a record.
+ * It never creates a record.
  *
  * Which fields may be linked is decided by linkDecision, the one place that says so, from the live
  * field definitions and these settings:

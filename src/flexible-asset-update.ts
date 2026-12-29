@@ -249,7 +249,7 @@ export function checkSelectOption(f: FieldDef, value: unknown): string | null {
 /**
  * True when a supplied value sits on a Select field whose options could not be
  * read, so checkSelectOption failed open and the value was NOT validated.
- * Callers surface this to the caller (ITG-018 follow-up).
+ * Callers surface this to the caller.
  */
 export function unvalidatedSelect(f: FieldDef, value: unknown): boolean {
   return f.kind === "Select" && typeof value === "string" && f.options.length === 0;
