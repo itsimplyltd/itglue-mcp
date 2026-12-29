@@ -49,7 +49,7 @@ export const CONFIG_FIELDS: Record<string, Kind> = {
 /**
  * The only field allowed on a record positively detected as synced.
  *
- * Observed 2026-12-22: IT Glue's API answers HTTP 422 to any other attribute on ANY synced
+ * IT Glue's API answers HTTP 422 to any other attribute on ANY synced
  * resource (Autotask or Datto RMM), unlike its web form: "Attributes other than archived,
  * purchased_at, restricted, mitp_device_expiration_date, mitp_end_of_life_date cannot be
  * updated for a synced resource". archived and restricted are not settable by this tool and the

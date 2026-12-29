@@ -291,7 +291,7 @@ export async function createContact(client: WriteClient, args: Args, tokenSecret
 }
 
 /**
- * IT Glue does not move a contact's updated-at when only its emails or phones change (seen 2026-12-27),
+ * IT Glue does not move a contact's updated-at when only its emails or phones change,
  * so updated-at alone would let a confirm overwrite a newer edit. The guard value is a hash of
  * updated-at and everything this tool can write, returned as updated_at.
  */
