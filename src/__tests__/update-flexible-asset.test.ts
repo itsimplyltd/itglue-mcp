@@ -475,7 +475,7 @@ describe("update_flexible_asset: Select options", () => {
   });
 });
 
-describe("update_flexible_asset: unvalidated Select values (ITG-018 follow-up)", () => {
+describe("update_flexible_asset: unvalidated Select values", () => {
   const F = fieldsDoc([
     { key: "vendor-name", kind: "Text" },
     { key: "notes", kind: "Textbox" },
@@ -543,7 +543,7 @@ describe("update_flexible_asset: unvalidated Select values (ITG-018 follow-up)",
   });
 });
 
-describe("update_flexible_asset: unvalidated Select gaps closed (ITG-018 follow-up)", () => {
+describe("update_flexible_asset: unvalidated Select gaps closed", () => {
   const F = fieldsDoc([
     { key: "vendor-name", kind: "Text" },
     { key: "free-select", kind: "Select", options: "  \n" },

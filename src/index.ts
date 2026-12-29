@@ -28,7 +28,7 @@ import {
   effectiveMinVersion,
   handleGatewayRequest,
   type GatewayLogger,
-} from "./itsl/s2s-v3.js";
+} from "./s2s/s2s-v3.js";
 
 /** Audience cred-router signs for this vendor (finishSignedProxyRequest vendor 'itglue'). */
 const S2S_AUDIENCE = "itglue";

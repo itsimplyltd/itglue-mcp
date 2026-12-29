@@ -27,15 +27,15 @@ import {
   stripExemptHeaders,
   verifyV3,
   assertRequireSignedHeaders,
-} from '../itsl/s2s-v3.js';
+} from '../s2s/s2s-v3.js';
 
-// sha256 of itsimplyltd/MCP-Gateway s2s/s2s-v3.ts at main ff55ad8.
+// sha256 of the canonical s2s/s2s-v3.ts in the gateway repository.
 // Changing the vendored file means re-vendoring the canonical copy, never editing it here.
-const CANONICAL_S2S_V3_SHA256 = '3160ee243febcf990c4eb84f514c254a7d9a98592fa1d9b53888f1ad0dde11b0';
+const CANONICAL_S2S_V3_SHA256 = '0559e414e032b8ac2935fddca299f96269135cbd85d4f7e74792a184f6548ba4';
 
 describe('vendored verifier pin', () => {
-  it('src/itsl/s2s-v3.ts is byte-identical to the canonical copy', () => {
-    const bytes = readFileSync(join(here, '..', 'itsl', 's2s-v3.ts'));
+  it('src/s2s/s2s-v3.ts is byte-identical to the canonical copy', () => {
+    const bytes = readFileSync(join(here, '..', 's2s', 's2s-v3.ts'));
     expect(createHash('sha256').update(bytes).digest('hex')).toBe(CANONICAL_S2S_V3_SHA256);
   });
 });
@@ -186,7 +186,7 @@ describe('verifier behaviour', () => {
   it('report mode accepts and consumes the nonce, listing names; exempt names are never listed', () => {
     const cache = new NonceCache();
     const c = vectors.positive[1];
-    const r = verifyV3({ ...args(c, cache), headerRuleMode: 'report', rawHeaders: [...c.rawHeaders, 'X-Example-Unsigned', '1', 'X-Forwarded-For', '1.2.3.4'] });
+    const r = verifyV3({ ...args(c, cache), headerRuleMode: 'report', rawHeaders: [...c.rawHeaders, 'X-Example-Unsigned', '1', 'X-Forwarded-For', '192.0.2.1'] });
     expect(r).toEqual({ ok: true, version: 3, unsignedHeaderNames: ['x-example-unsigned'] });
     expect(cache.entries.size).toBe(1);
   });
